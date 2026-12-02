@@ -8,6 +8,10 @@ Milestone A is implemented and locally verified on branch `codex/milestone-a-fou
 
 `<EDE workspace>`
 
+Foundation implementation commit: `af0408744276f84a01078b84c032b10c6745795d`. The repository
+had no configured author identity, so the local commit uses `Codex <codex@local.invalid>`; amend
+to the owner's preferred verified identity before any approved remote push if required.
+
 The supplied workspace was an empty, already-initialised Git repository. The preferred alternate
 path `<local path removed>` did not exist, so development stayed
 in the supplied workspace instead of creating a disconnected duplicate.
