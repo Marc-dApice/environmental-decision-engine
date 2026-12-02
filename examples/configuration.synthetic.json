@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "revision": "synthetic-demo-1",
+  "domains": [
+    {
+      "identifier": "energy",
+      "enabled": true,
+      "settings": {
+        "currency": "AUD",
+        "demonstration_only": true
+      }
+    }
+  ],
+  "logical_inputs": [
+    {
+      "identifier": "energy.solar.power",
+      "display_name": "Synthetic solar production",
+      "domain": "energy",
+      "data_type": "number",
+      "unit": "W",
+      "measurement_semantics": "Instantaneous active power generated behind the configured household boundary",
+      "numeric_bounds": {
+        "minimum": 0,
+        "maximum": 25000
+      },
+      "freshness_seconds": 90,
+      "missing_data_policy": "no_recommendation",
+      "expected_update_behavior": "polling",
+      "criticality": "important",
+      "source_selection_policy": "highest_priority_eligible",
+      "dependent_rules": []
+    }
+  ],
+  "source_mappings": [
+    {
+      "identifier": "source.synthetic.solar_primary",
+      "logical_input_id": "energy.solar.power",
+      "physical_source_id": "synthetic.solar_primary",
+      "integration_domain": "input_number",
+      "entity_id": "input_number.synthetic_solar_power",
+      "data_type": "number",
+      "source_unit": "W",
+      "measurement_boundary": "synthetic household generation boundary",
+      "priority": 10,
+      "enabled": true,
+      "expected_update_interval_seconds": 30,
+      "freshness_seconds": 90,
+      "conversion_multiplier": 1,
+      "conversion_offset": 0,
+      "confidence": 1,
+      "recovery_observations": 3,
+      "failover_eligible": true,
+      "semantically_verified": true,
+      "consumer_tags": ["dashboard", "decision"],
+      "upstream_dependency_id": "synthetic.generator"
+    }
+  ],
+  "rules": []
+}
+

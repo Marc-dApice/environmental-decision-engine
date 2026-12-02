@@ -1,0 +1,75 @@
+# Architecture
+
+## System boundary
+
+EDE is a native Home Assistant custom integration containing a portable Python decision engine.
+The portable core owns environmental semantics and deterministic decisions; the Home Assistant
+adapter owns platform lifecycle, configuration UI, state observation, persistence, and entity
+publication. A future execution interface is a separate, independently authorised boundary.
+
+```text
+Home Assistant states/config UI/storage
+                 |
+                 v
+       Home Assistant adapter
+                 |
+                 v
+  observations -> portable EDE core -> immutable decisions
+                 |                         |
+                 v                         v
+      incidents/diagnostics        HA entities/events
+                                           |
+                                  no production commands
+                                  in the initial release
+```
+
+## Component model
+
+The planned dependency direction is:
+
+1. **Typed contracts** — logical inputs, observations, sources, decisions, incidents, rules,
+   configuration, and version registers.
+2. **Observation pipeline** — mapping, normalisation, validation, provenance, and quality.
+3. **Source assurance** — precedence, consumer-specific eligibility, failover, recovery,
+   conflicts, reliability, and incidents.
+4. **Decision engine** — declarative rules, mandatory constraints, priorities, arbitration,
+   overrides, expiry, and explanations.
+5. **Domain modules** — energy first, followed by independently registered environmental
+   domains.
+6. **Simulation** — synthetic clocks, observations, faults, recovery, overrides, and replay.
+7. **Home Assistant adapter** — config entries, flows, entities, event subscriptions, storage,
+   diagnostics, and frontend APIs.
+8. **Future execution adapters** — interfaces and synthetic doubles only in the initial release.
+
+Dependencies point inward. `custom_components/ede/core/` must remain importable and testable
+without Home Assistant, network access, database services, containers, or provider credentials.
+
+## Runtime invariants
+
+- Unknown, unavailable, invalid, stale, and conflicting observations are not zero/false.
+- Logical inputs are stable contracts; provider entity IDs are replaceable mappings.
+- Every selected value retains source and evidence provenance.
+- Source failover never transfers command ownership.
+- Consumer suitability can differ; dashboard freshness does not imply control suitability.
+- Decisions are coherent immutable snapshots with explicit validity and reason codes.
+- Mandatory technical constraints cannot be bypassed by numeric priority or force-on override.
+- No initial-release code path can dispatch a production physical command.
+- Configuration changes are validated and previewed before an atomic revision becomes active.
+
+## Repository layout
+
+```text
+custom_components/ede/
+  core/                 portable engine (no Home Assistant imports)
+  schemas/              runtime versioned schemas
+  translations/         Home Assistant translations
+  manifest.json         custom integration metadata
+docs/                   architecture, contracts, status, testing, and handover
+examples/               inert synthetic fixtures only
+scripts/                local validation helpers
+tests/                  contract-derived tests
+```
+
+See the [architecture decisions](architecture/decisions/) for the reasons behind these
+boundaries.
+

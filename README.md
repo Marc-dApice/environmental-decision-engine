@@ -1,0 +1,46 @@
+# Environmental Decision Engine
+
+Environmental Decision Engine (EDE) is a local-first, deterministic platform for
+normalising environmental observations and explaining desired operating states in Home
+Assistant. Energy is the first domain; the architecture is intentionally extensible to
+thermal comfort, occupancy, weather, air quality, water, and other household systems.
+
+## Current status
+
+This repository is **pre-alpha foundation work**. Milestone A establishes portable typed
+contracts, a versioned configuration boundary, domain extension interfaces, architecture
+records, and an automated test harness. It is not yet an installable Home Assistant release.
+
+EDE is observation-only during the initial release programme:
+
+- no production command dispatcher is present;
+- no household entity IDs, credentials, or private network data are included;
+- synthetic examples are inert and cannot control devices;
+- no production Home Assistant access is required for development or tests.
+
+See [project status](docs/PROJECT_STATUS.md), [architecture](docs/ARCHITECTURE.md), and
+[supported versions](docs/SUPPORTED_VERSIONS.md) before continuing development.
+
+## Development
+
+The current development baseline is Python 3.14.2 and Home Assistant Core 2026.11.3. On
+Windows, create the isolated environment with the Python launcher:
+
+```powershell
+py -V:Astral/CPython3.14.2 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\python.exe -m pytest
+.\.venv\Scripts\python.exe -m ruff check .
+.\.venv\Scripts\python.exe -m mypy
+```
+
+The portable engine lives under `custom_components/ede/core/` and must never import
+Home Assistant. The native adapter will live beside it under `custom_components/ede/`.
+
+## Distribution and licensing
+
+The planned repository is `Marc-dApice/environmental-decision-engine`, initially private.
+No remote repository has been created or written by this foundation increment. No public
+software licence has been selected; redistribution is not authorised until the owner chooses
+a licence. See [licence options](docs/LICENSE_OPTIONS.md).
+
