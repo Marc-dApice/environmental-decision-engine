@@ -18,7 +18,7 @@ concurrency:
 jobs:
   foundation:
     name: Portable contracts and packaged Home Assistant
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - name: Check out repository
@@ -69,7 +69,7 @@ jobs:
           cd dist/d0
           sha256sum -c SHA256SUMS
 
-      - name: Scan the published history and release ZIPs
+      - name: Scan the release history and ZIPs
         run: |
           archive="$RUNNER_TEMP/gitleaks.tar.gz"
           curl --fail --silent --show-error --location \

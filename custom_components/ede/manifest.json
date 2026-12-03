@@ -3,7 +3,7 @@
   "name": "Environmental Decision Engine",
   "codeowners": ["@Marc-dApice"],
   "config_flow": true,
-  "dependencies": ["panel_custom", "persistent_notification", "websocket_api"],
+  "dependencies": ["http", "panel_custom", "persistent_notification", "websocket_api"],
   "documentation": "https://github.com/Marc-dApice/environmental-decision-engine",
   "integration_type": "helper",
   "iot_class": "calculated",
