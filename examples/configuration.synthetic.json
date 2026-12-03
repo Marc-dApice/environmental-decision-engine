@@ -18,6 +18,13 @@
       "domain": "energy",
       "data_type": "number",
       "unit": "W",
+      "measurement_kind": "instantaneous",
+      "measurement_scope": "synthetic household generation boundary",
+      "publication": {
+        "device_class": "power",
+        "state_class": "measurement",
+        "suggested_display_precision": 0
+      },
       "measurement_semantics": "Instantaneous active power generated behind the configured household boundary",
       "numeric_bounds": {
         "minimum": 0,

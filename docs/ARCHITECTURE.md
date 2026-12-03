@@ -41,6 +41,21 @@ The planned dependency direction is:
    diagnostics, and frontend APIs.
 8. **Future execution adapters** — interfaces and synthetic doubles only in the initial release.
 
+Resolved inputs are a product capability in their own right. The portable source manager supplies
+immutable resolved snapshots to both rule consumers and a publication profile. Read-only native
+entity metadata and identity are derived at the adapter boundary. See
+[ADR 0004](architecture/decisions/0004-resolved-input-publication.md).
+
+For Home Assistant wiring, validate the imported configuration and publication plan together
+before committing a revision. Subscribe only to mapped source entities. A verified
+`state_reported` event can carry unchanged evidence, subject to source semantics and a
+per-entity event filter. A restored state or re-read of the state machine cannot stand in for that
+evidence. Capture the trusted provider observation timestamp when known. Schedule
+`next_expiry()`, reconcile timer changes after each report, and compare projected snapshots to
+avoid duplicate writes. Preserve the signature and registry entry for disabled or removed inputs,
+and resolve dependencies from current registry IDs. See
+[Home Assistant state reports](https://contributors.home-assistant.io/blog/2024/03/20/state_reported_timestamp/).
+
 Dependencies point inward. `custom_components/ede/core/` must remain importable and testable
 without Home Assistant, network access, database services, containers, or provider credentials.
 

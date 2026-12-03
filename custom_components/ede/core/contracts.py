@@ -14,6 +14,7 @@ from .identifiers import (
 )
 
 ScalarValue = bool | int | float | str
+RESERVED_STATES = frozenset({"unknown", "unavailable"})
 
 
 class DataType(StrEnum):
@@ -57,6 +58,60 @@ class SourceSelectionPolicy(StrEnum):
     HIGHEST_PRIORITY_ELIGIBLE = "highest_priority_eligible"
 
 
+class ConflictPolicy(StrEnum):
+    """Resolve disagreements by precedence or withhold the value."""
+
+    PREFER_PRIORITY = "prefer_priority"
+    WITHHOLD = "withhold"
+
+
+class MeasurementKind(StrEnum):
+    """Measurement semantics that determine safe publication metadata."""
+
+    UNSPECIFIED = "unspecified"
+    INSTANTANEOUS = "instantaneous"
+    ACCUMULATED = "accumulated"
+    MONOTONIC_COUNTER = "monotonic_counter"
+    RESETTABLE_COUNTER = "resettable_counter"
+    SESSION = "session"
+
+
+@dataclass(frozen=True, slots=True)
+class EligibilityProfile:
+    """Consumer-specific limits, bounded by logical and source freshness."""
+
+    name: str
+    maximum_age: timedelta | None = None
+    required_tag: str | None = None
+    minimum_confidence: float = 0.0
+    allow_degraded: bool = False
+    require_independent_fallback: bool = False
+
+    def __post_init__(self) -> None:
+        validate_domain(self.name, field="profile name")
+        if self.maximum_age is not None and self.maximum_age <= timedelta(0):
+            raise ContractError("profile maximum_age must be positive")
+        if self.required_tag is not None:
+            validate_domain(self.required_tag, field="required consumer tag")
+        if not 0 <= self.minimum_confidence <= 1:
+            raise ContractError("profile minimum_confidence must be between 0 and 1")
+
+
+@dataclass(frozen=True, slots=True)
+class PublicationOptions:
+    """Publication intent with adapter-specific metadata stored as opaque strings."""
+
+    enabled: bool = True
+    display_name: str | None = None
+    suggested_entity_id: str | None = None
+    platform: str | None = None
+    device_class: str | None = None
+    state_class: str | None = None
+    suggested_display_precision: int | None = None
+    diagnostics: bool = True
+    profile: EligibilityProfile = EligibilityProfile("publication")
+
+
 @dataclass(frozen=True, slots=True)
 class NumericBounds:
     """Inclusive numeric contract bounds."""
@@ -98,6 +153,11 @@ class LogicalInputContract:
     criticality: Criticality = Criticality.ADVISORY
     source_selection_policy: SourceSelectionPolicy = SourceSelectionPolicy.HIGHEST_PRIORITY_ELIGIBLE
     dependent_rules: tuple[str, ...] = ()
+    measurement_kind: MeasurementKind = MeasurementKind.UNSPECIFIED
+    measurement_scope: str | None = None
+    conflict_policy: ConflictPolicy = ConflictPolicy.PREFER_PRIORITY
+    conflict_tolerance: float = 0.0
+    publication: PublicationOptions = PublicationOptions()
 
     def __post_init__(self) -> None:
         validate_logical_identifier(self.identifier, self.domain)
@@ -107,6 +167,14 @@ class LogicalInputContract:
             raise ContractError("measurement_semantics cannot be blank")
         if self.freshness <= timedelta(0):
             raise ContractError("freshness must be positive")
+        if not isfinite(self.conflict_tolerance) or self.conflict_tolerance < 0:
+            raise ContractError("conflict_tolerance must be finite and non-negative")
+        if self.data_type is not DataType.NUMBER and self.conflict_tolerance:
+            raise ContractError("conflict_tolerance requires a numeric input")
+        if self.data_type is not DataType.NUMBER and self.unit is not None:
+            raise ContractError("a canonical unit requires a numeric input")
+        if self.publication.profile.name != "publication":
+            raise ContractError("publication profile must be named publication")
         for rule_id in self.dependent_rules:
             validate_dotted_identifier(rule_id, field="dependent rule identifier")
 
@@ -146,6 +214,8 @@ class SourceMapping:
     semantically_verified: bool = False
     consumer_tags: frozenset[str] = field(default_factory=frozenset)
     upstream_dependency_id: str | None = None
+    categorical_mapping: tuple[tuple[str, str], ...] = ()
+    depends_on_entities: frozenset[str] = field(default_factory=frozenset)
 
     def __post_init__(self) -> None:
         validate_dotted_identifier(self.identifier, field="source mapping identifier")
@@ -177,6 +247,8 @@ class SourceMapping:
             validate_dotted_identifier(
                 self.upstream_dependency_id, field="upstream dependency identifier"
             )
+        for reference in self.depends_on_entities:
+            validate_entity_id(reference)
 
 
 def value_matches_data_type(value: object, data_type: DataType) -> bool:

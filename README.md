@@ -7,9 +7,15 @@ thermal comfort, occupancy, weather, air quality, water, and other household sys
 
 ## Current status
 
-This repository is **pre-alpha foundation work**. Milestone A establishes portable typed
-contracts, a versioned configuration boundary, domain extension interfaces, architecture
-records, and an automated test harness. It is not yet an installable Home Assistant release.
+This repository has reached **pre-alpha Milestone B**. The portable source manager selects
+eligible sources, fails over on expiry or failure, and restores preferred sources after fresh
+evidence. Configuration and publication planning are available for synthetic testing.
+
+**Resolved Input Entities** will give dashboards, scripts and automations one read-only native
+entity per logical input, with a stable identity across provider changes. An input can use this
+capability without decision rules or an active decision domain. Milestone B implements the
+source manager and entity descriptors. Home Assistant entity registration is scheduled for
+Milestone E. See the [standalone temperature example](examples/resolved-inputs.synthetic.json).
 
 EDE is observation-only during the initial release programme:
 

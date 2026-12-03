@@ -1,7 +1,7 @@
 """Immutable environmental observation snapshots."""
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 
 from .contracts import ScalarValue
@@ -39,7 +39,7 @@ class ObservationProvenance(StrEnum):
     SYNTHETIC = "synthetic"
 
 
-def _require_aware(value: datetime, field: str) -> None:
+def require_aware(value: datetime, field: str) -> None:
     if value.tzinfo is None or value.utcoffset() is None:
         raise ContractError(f"{field} must be timezone-aware")
 
@@ -66,12 +66,12 @@ class Observation:
     def __post_init__(self) -> None:
         validate_dotted_identifier(self.logical_input_id, field="logical input identifier")
         validate_dotted_identifier(self.physical_source_id, field="physical source identifier")
-        _require_aware(self.received_at, "received_at")
+        require_aware(self.received_at, "received_at")
         if self.observed_at is not None:
-            _require_aware(self.observed_at, "observed_at")
+            require_aware(self.observed_at, "observed_at")
         if self.valid_until is not None:
-            _require_aware(self.valid_until, "valid_until")
-            if self.valid_until < self.effective_timestamp:
+            require_aware(self.valid_until, "valid_until")
+            if self.valid_until.astimezone(UTC) < self.effective_timestamp.astimezone(UTC):
                 raise ContractError("valid_until cannot precede the effective timestamp")
         if not 0 <= self.evidence_confidence <= 1:
             raise ContractError("evidence_confidence must be between 0 and 1")
@@ -87,12 +87,13 @@ class Observation:
 
     def is_fresh(self, at: datetime, maximum_age: timedelta) -> bool:
         """Return whether this observation is available and fresh for one consumer."""
-        _require_aware(at, "at")
+        require_aware(at, "at")
         if maximum_age <= timedelta(0):
             raise ContractError("maximum_age must be positive")
         if self.status is not ObservationStatus.AVAILABLE:
             return False
-        if self.valid_until is not None and at > self.valid_until:
+        at = at.astimezone(UTC)
+        if self.valid_until is not None and at > self.valid_until.astimezone(UTC):
             return False
-        age = at - self.effective_timestamp
+        age = at - self.effective_timestamp.astimezone(UTC)
         return timedelta(0) <= age <= maximum_age

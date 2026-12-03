@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "revision": "synthetic-resolved-inputs-1",
+  "logical_inputs": [
+    {
+      "identifier": "custom.outdoor.temperature",
+      "display_name": "Synthetic outdoor temperature",
+      "domain": "custom",
+      "data_type": "number",
+      "unit": "°C",
+      "measurement_semantics": "Instantaneous outdoor air temperature",
+      "measurement_kind": "instantaneous",
+      "measurement_scope": "synthetic outdoor air",
+      "freshness_seconds": 300,
+      "numeric_bounds": { "minimum": -80, "maximum": 70 },
+      "conflict_tolerance": 2,
+      "publication": {
+        "device_class": "temperature",
+        "state_class": "measurement",
+        "suggested_display_precision": 1,
+        "profile": { "maximum_age_seconds": 180, "require_independent_fallback": true }
+      }
+    }
+  ],
+  "source_mappings": [
+    {
+      "identifier": "mapping.synthetic.station",
+      "logical_input_id": "custom.outdoor.temperature",
+      "physical_source_id": "synthetic.station",
+      "integration_domain": "synthetic",
+      "entity_id": "sensor.synthetic_station_temperature",
+      "data_type": "number",
+      "source_unit": "°C",
+      "measurement_boundary": "synthetic outdoor air",
+      "semantically_verified": true,
+      "priority": 10,
+      "freshness_seconds": 60,
+      "upstream_dependency_id": "synthetic.station_gateway",
+      "recovery_observations": 2
+    },
+    {
+      "identifier": "mapping.synthetic.regional",
+      "logical_input_id": "custom.outdoor.temperature",
+      "physical_source_id": "synthetic.regional",
+      "integration_domain": "synthetic",
+      "entity_id": "sensor.synthetic_regional_temperature",
+      "data_type": "number",
+      "source_unit": "°F",
+      "measurement_boundary": "synthetic outdoor air",
+      "semantically_verified": true,
+      "priority": 20,
+      "upstream_dependency_id": "synthetic.regional_gateway"
+    }
+  ]
+}

@@ -1,7 +1,8 @@
 # Configuration schema
 
 The runtime schema is [config-v1.schema.json](../custom_components/ede/schemas/config-v1.schema.json).
-The Python loader performs the same structural checks plus cross-reference and safety validation.
+The Python loader performs structural validation and additional cross-reference and safety
+validation. The adapter validates Home Assistant metadata before publication activation.
 
 ## Activation model
 
@@ -14,14 +15,66 @@ The Python loader performs the same structural checks plus cross-reference and s
 5. Return an immutable candidate snapshot. Milestone E persistence will atomically activate and
    retain revisions only after preview acceptance.
 
-The loader performs no I/O and no activation. The synthetic example at
-`examples/configuration.synthetic.json` is inert and demonstrates one input-number mapping. It is
-not an active household policy.
+The loader performs no I/O. The [power example](../examples/configuration.synthetic.json)
+demonstrates a single source, and the [temperature example](../examples/resolved-inputs.synthetic.json)
+demonstrates standalone Celsius and Fahrenheit sources. Both use inert synthetic data.
+
+## Milestone B v1 compatibility
+
+The additions are optional. A v1 document with omitted publication fields loads with publication
+enabled, diagnostics enabled, type-based platform, and no state class. An exported snapshot
+materialises these defaults. The revision remains the supplied revision. No version bump or
+runtime entity-registry migration is needed for foundation documents. Set `publication.enabled`
+to `false` to opt out. A Milestone A reader cannot import an expanded Milestone B export. Keep the
+original document when testing rollback to Milestone A.
+
+Mandatory validation now rejects unsafe source overlaps, incompatible units or measurement
+boundaries, and units on non-numeric inputs. Review such legacy documents before activation.
+The runtime had no source conversion or native entities in Milestone A.
+
+## Logical inputs and sources
+
+- `custom.*` with `domain: "custom"` needs no domain declaration. Other namespaces require a
+  domain declaration, which can be disabled for decision-making.
+- `measurement_kind` defaults to `unspecified`. Use `instantaneous`, `accumulated`,
+  `monotonic_counter`, `resettable_counter`, or `session` when known. Canonical type, unit, meaning,
+  scope and allowed categories describe the logical input.
+- `measurement_scope` identifies the same measurement boundary across providers. When omitted,
+  EDE uses the boundary common to enabled mappings. Set it explicitly to preserve the boundary
+  even when a revision has zero mappings. All enabled mappings must share it and have explicit
+  `semantically_verified: true`. This records verification intent by the configurator.
+- `conflict_policy` is `prefer_priority` by default or `withhold`. Numeric values disagree when
+  their absolute difference exceeds `conflict_tolerance` in canonical units. A tolerance of
+  zero checks exact equality. Boolean, categorical and text comparisons use exact equality.
+- `categorical_mapping` is a case-sensitive object from source tokens to logical options.
+  Unmapped tokens can match an allowed value exactly. Invalid mappings or unknown categories
+  cannot produce an available value.
+- Unitless inputs require unitless reports. Equal named units are accepted. The built-in
+  dimension table converts Celsius, Fahrenheit and Kelvin, common power units and
+  Wh/kWh/MWh. A non-identity v1 multiplier or offset is the complete explicit conversion to
+  the canonical unit. It replaces the automatic transform and still requires compatible units.
+- `depends_on_entities` describes known entity dependencies. The adapter also checks registry
+  aliases and known external edges. `upstream_dependency_id` identifies a shared data dependency
+  for correlation and independence filtering. It does not describe control authority.
+- Pass the active configuration as `previous=` to `load_configuration` when previewing a
+  replacement. Published input registries also retain a signature across opt-out and removal.
+
+## Publication options
+
+`publication` accepts `enabled`, `display_name`, `suggested_entity_id`, `platform`,
+`device_class`, `state_class`, `suggested_display_precision`, `diagnostics`, and `profile`.
+Logical input fields supply measurement semantics, canonical unit and categorical options.
+Publication does not override them. Numeric precision is a display hint from 0 through 9.
+
+Profile overrides include `maximum_age_seconds`, `required_tag`, `minimum_confidence`,
+`allow_degraded`, and `require_independent_fallback`. A required tag restricts eligible
+mappings to those declaring it. Independent fallback requires distinct declared upstream IDs
+for the preferred and fallback sources. The maximum age can tighten the stricter of the mapped
+source and logical input limits. See [public contracts](PUBLIC_CONTRACTS.md) for runtime evidence.
 
 ## Current limits
 
 - Rules must be empty until Milestone D defines the safe declarative condition grammar.
-- Unit strings are preserved but dimensional conversion validation is not yet implemented.
-- Entity existence and metadata checks belong to the future isolated Home Assistant adapter.
-- Revision rollback storage and migrations belong to Milestone E.
+- Actual entity existence, native metadata and subscriptions require isolated Home Assistant.
+- Registry signature storage, atomic revision activation and rollback belong to Milestone E.
 

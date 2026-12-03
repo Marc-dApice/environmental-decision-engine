@@ -1,5 +1,6 @@
 """Versioned EDE configuration loading and semantic validation."""
 
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import timedelta
@@ -7,18 +8,24 @@ from enum import StrEnum
 from math import isfinite
 
 from .contracts import (
+    ConflictPolicy,
     Criticality,
     DataType,
+    EligibilityProfile,
     ExpectedUpdateBehavior,
     LogicalInputContract,
+    MeasurementKind,
     MissingDataPolicy,
     NumericBounds,
+    PublicationOptions,
     SourceMapping,
     SourceSelectionPolicy,
 )
+from .dependencies import validate_feedback
 from .errors import ConfigurationError, ContractError
-from .identifiers import validate_domain
+from .identifiers import validate_domain, validate_entity_id
 from .json_value import FrozenJsonObject, freeze_json, thaw_json
+from .normalization import compatible_units
 from .version import CONFIGURATION_SCHEMA_VERSION
 
 
@@ -117,7 +124,10 @@ def _integer(value: object, path: str) -> int:
 def _number(value: object, path: str) -> float:
     if not isinstance(value, int | float) or isinstance(value, bool):
         raise ConfigurationError(path, "must be a number")
-    result = float(value)
+    try:
+        result = float(value)
+    except OverflowError as err:
+        raise ConfigurationError(path, "must be finite") from err
     if not isfinite(result):
         raise ConfigurationError(path, "must be finite")
     return result
@@ -144,7 +154,13 @@ def _duration(value: object, path: str) -> timedelta:
     seconds = _number(value, path)
     if seconds <= 0:
         raise ConfigurationError(path, "must be greater than zero")
-    return timedelta(seconds=seconds)
+    try:
+        duration = timedelta(seconds=seconds)
+    except OverflowError as err:
+        raise ConfigurationError(path, "duration exceeds supported range") from err
+    if duration == timedelta(0):
+        raise ConfigurationError(path, "duration must be at least one microsecond")
+    return duration
 
 
 def _optional_duration(value: object, path: str) -> timedelta | None:
@@ -184,6 +200,75 @@ def _parse_bounds(value: object, path: str) -> NumericBounds | None:
         raise ConfigurationError(path, str(err)) from err
 
 
+def _parse_publication(value: object, path: str) -> PublicationOptions:
+    item = _object(value, path)
+    _strict_keys(
+        item,
+        {
+            "enabled",
+            "display_name",
+            "suggested_entity_id",
+            "platform",
+            "device_class",
+            "state_class",
+            "suggested_display_precision",
+            "diagnostics",
+            "profile",
+        },
+        path,
+    )
+    profile_path = f"{path}.profile"
+    profile = _object(item.get("profile", {}), profile_path)
+    _strict_keys(
+        profile,
+        {
+            "maximum_age_seconds",
+            "required_tag",
+            "minimum_confidence",
+            "allow_degraded",
+            "require_independent_fallback",
+        },
+        profile_path,
+    )
+    suggestion = _optional_string(item.get("suggested_entity_id"), f"{path}.suggested_entity_id")
+    precision = item.get("suggested_display_precision")
+    if precision is not None:
+        precision = _integer(precision, f"{path}.suggested_display_precision")
+        if not 0 <= precision <= 9:
+            raise ConfigurationError(f"{path}.suggested_display_precision", "must be in 0..9")
+    if suggestion is not None:
+        validate_entity_id(suggestion)
+    return PublicationOptions(
+        enabled=_boolean(item.get("enabled", True), f"{path}.enabled"),
+        display_name=_optional_string(item.get("display_name"), f"{path}.display_name"),
+        suggested_entity_id=suggestion,
+        platform=_optional_string(item.get("platform"), f"{path}.platform"),
+        device_class=_optional_string(item.get("device_class"), f"{path}.device_class"),
+        state_class=_optional_string(item.get("state_class"), f"{path}.state_class"),
+        suggested_display_precision=precision,
+        diagnostics=_boolean(item.get("diagnostics", True), f"{path}.diagnostics"),
+        profile=EligibilityProfile(
+            "publication",
+            maximum_age=_optional_duration(
+                profile.get("maximum_age_seconds"), f"{profile_path}.maximum_age_seconds"
+            ),
+            required_tag=_optional_string(
+                profile.get("required_tag"), f"{profile_path}.required_tag"
+            ),
+            minimum_confidence=_number(
+                profile.get("minimum_confidence", 0), f"{profile_path}.minimum_confidence"
+            ),
+            allow_degraded=_boolean(
+                profile.get("allow_degraded", False), f"{profile_path}.allow_degraded"
+            ),
+            require_independent_fallback=_boolean(
+                profile.get("require_independent_fallback", False),
+                f"{profile_path}.require_independent_fallback",
+            ),
+        ),
+    )
+
+
 def _parse_logical_input(value: object, path: str) -> LogicalInputContract:
     item = _object(value, path)
     allowed = {
@@ -201,6 +286,11 @@ def _parse_logical_input(value: object, path: str) -> LogicalInputContract:
         "criticality",
         "source_selection_policy",
         "dependent_rules",
+        "measurement_kind",
+        "measurement_scope",
+        "conflict_policy",
+        "conflict_tolerance",
+        "publication",
     }
     _strict_keys(item, allowed, path)
     try:
@@ -243,6 +333,23 @@ def _parse_logical_input(value: object, path: str) -> LogicalInputContract:
             dependent_rules=tuple(
                 sorted(_string_set(item.get("dependent_rules", []), f"{path}.dependent_rules"))
             ),
+            measurement_kind=_enum(
+                item.get("measurement_kind", "unspecified"),
+                MeasurementKind,
+                f"{path}.measurement_kind",
+            ),
+            measurement_scope=_optional_string(
+                item.get("measurement_scope"), f"{path}.measurement_scope"
+            ),
+            conflict_policy=_enum(
+                item.get("conflict_policy", "prefer_priority"),
+                ConflictPolicy,
+                f"{path}.conflict_policy",
+            ),
+            conflict_tolerance=_number(
+                item.get("conflict_tolerance", 0), f"{path}.conflict_tolerance"
+            ),
+            publication=_parse_publication(item.get("publication", {}), f"{path}.publication"),
         )
     except ContractError as err:
         raise ConfigurationError(path, str(err)) from err
@@ -271,8 +378,11 @@ def _parse_source_mapping(value: object, path: str) -> SourceMapping:
         "semantically_verified",
         "consumer_tags",
         "upstream_dependency_id",
+        "categorical_mapping",
+        "depends_on_entities",
     }
     _strict_keys(item, allowed, path)
+    categories = _object(item.get("categorical_mapping", {}), f"{path}.categorical_mapping")
     try:
         return SourceMapping(
             identifier=_string(_required(item, "identifier", path), f"{path}.identifier"),
@@ -319,13 +429,20 @@ def _parse_source_mapping(value: object, path: str) -> SourceMapping:
             upstream_dependency_id=_optional_string(
                 item.get("upstream_dependency_id"), f"{path}.upstream_dependency_id"
             ),
+            categorical_mapping=tuple(
+                (key, _string(categories[key], f"{path}.categorical_mapping"))
+                for key in sorted(categories)
+            ),
+            depends_on_entities=_string_set(
+                item.get("depends_on_entities", []), f"{path}.depends_on_entities"
+            ),
         )
     except ContractError as err:
         raise ConfigurationError(path, str(err)) from err
 
 
 def _duplicates(values: list[str]) -> list[str]:
-    return sorted({value for value in values if values.count(value) > 1})
+    return sorted(value for value, count in Counter(values).items() if count > 1)
 
 
 def _validate_semantics(configuration: EDEConfiguration) -> None:
@@ -344,11 +461,18 @@ def _validate_semantics(configuration: EDEConfiguration) -> None:
     known_domains = set(domain_ids)
     input_by_id = {item.identifier: item for item in configuration.logical_inputs}
     for index, logical_input in enumerate(configuration.logical_inputs):
-        if logical_input.domain not in known_domains:
+        if logical_input.domain != "custom" and logical_input.domain not in known_domains:
             raise ConfigurationError(
                 f"$.logical_inputs[{index}].domain", "references an unconfigured domain"
             )
 
+    boundaries = {
+        item.identifier: item.measurement_scope
+        for item in configuration.logical_inputs
+        if item.measurement_scope is not None
+    }
+    physical_inputs: set[tuple[str, str]] = set()
+    entity_inputs: set[tuple[str, str]] = set()
     for index, mapping in enumerate(configuration.source_mappings):
         path = f"$.source_mappings[{index}]"
         contract = input_by_id.get(mapping.logical_input_id)
@@ -366,9 +490,91 @@ def _validate_semantics(configuration: EDEConfiguration) -> None:
             raise ConfigurationError(
                 f"{path}.entity_id", "EDE outputs cannot be mapped back into EDE inputs"
             )
+        if mapping.categorical_mapping and (
+            contract.data_type is not DataType.CATEGORICAL
+            or any(value not in contract.allowed_values for _, value in mapping.categorical_mapping)
+        ):
+            raise ConfigurationError(
+                f"{path}.categorical_mapping", "must map to a declared category"
+            )
+        if not mapping.enabled:
+            continue
+        if not compatible_units(mapping.source_unit, contract.unit):
+            raise ConfigurationError(f"{path}.source_unit", "incompatible canonical unit")
+        if (
+            boundaries.setdefault(contract.identifier, mapping.measurement_boundary)
+            != mapping.measurement_boundary
+        ):
+            raise ConfigurationError(
+                f"{path}.measurement_boundary", "incompatible measurement boundary"
+            )
+        for field_name, value, keys in (
+            ("physical_source_id", mapping.physical_source_id, physical_inputs),
+            ("entity_id", mapping.entity_id, entity_inputs),
+        ):
+            key = (contract.identifier, value)
+            if key in keys:
+                raise ConfigurationError(
+                    f"{path}.{field_name}", "duplicate source for logical input"
+                )
+            keys.add(key)
+
+    suggestions = [
+        (item.publication.suggested_entity_id, item.identifier)
+        for item in configuration.logical_inputs
+        if item.publication.enabled and item.publication.suggested_entity_id is not None
+    ]
+    if _duplicates([entity for entity, _ in suggestions]):
+        raise ConfigurationError("$.logical_inputs", "duplicate suggested publication entity ID")
+    try:
+        validate_feedback(configuration.source_mappings, dict(suggestions))
+    except ContractError as err:
+        raise ConfigurationError("$.source_mappings", str(err)) from err
 
 
-def load_configuration(value: object) -> EDEConfiguration:
+def measurement_scopes(configuration: EDEConfiguration) -> dict[str, str]:
+    """Get the explicit scope, or infer one from compatible enabled mappings."""
+    scopes = {
+        item.logical_input_id: item.measurement_boundary
+        for item in configuration.source_mappings
+        if item.enabled
+    }
+    scopes.update(
+        {
+            item.identifier: item.measurement_scope
+            for item in configuration.logical_inputs
+            if item.measurement_scope is not None
+        }
+    )
+    return scopes
+
+
+def _validate_replacement(current: EDEConfiguration, previous: EDEConfiguration) -> None:
+    old_inputs = {item.identifier: item for item in previous.logical_inputs}
+    old_scopes = measurement_scopes(previous)
+    scopes = measurement_scopes(current)
+    for index, item in enumerate(current.logical_inputs):
+        old = old_inputs.get(item.identifier)
+        if old is None:
+            continue
+        old_scope, scope = old_scopes.get(item.identifier), scopes.get(item.identifier)
+        if (
+            item.data_type is not old.data_type
+            or item.unit != old.unit
+            or item.measurement_kind is not old.measurement_kind
+            or item.measurement_semantics != old.measurement_semantics
+            or (old_scope is not None and scope is not None and scope != old_scope)
+        ):
+            raise ConfigurationError(
+                f"$.logical_inputs[{index}]",
+                "incompatible logical input or measurement boundary requires migration "
+                "or a new logical ID",
+            )
+
+
+def load_configuration(
+    value: object, *, previous: EDEConfiguration | None = None
+) -> EDEConfiguration:
     """Validate an untrusted configuration without activating it."""
     root = _object(value, "$")
     _strict_keys(
@@ -406,6 +612,8 @@ def load_configuration(value: object) -> EDEConfiguration:
         ),
     )
     _validate_semantics(configuration)
+    if previous is not None:
+        _validate_replacement(configuration, previous)
     return configuration
 
 
@@ -436,6 +644,34 @@ def _logical_input_to_dict(value: LogicalInputContract) -> dict[str, object]:
         "criticality": value.criticality.value,
         "source_selection_policy": value.source_selection_policy.value,
         "dependent_rules": list(value.dependent_rules),
+        "measurement_kind": value.measurement_kind.value,
+        "measurement_scope": value.measurement_scope,
+        "conflict_policy": value.conflict_policy.value,
+        "conflict_tolerance": value.conflict_tolerance,
+        "publication": _publication_to_dict(value.publication),
+    }
+
+
+def _publication_to_dict(options: PublicationOptions) -> dict[str, object]:
+    profile = options.profile
+    return {
+        "enabled": options.enabled,
+        "display_name": options.display_name,
+        "suggested_entity_id": options.suggested_entity_id,
+        "platform": options.platform,
+        "device_class": options.device_class,
+        "state_class": options.state_class,
+        "suggested_display_precision": options.suggested_display_precision,
+        "diagnostics": options.diagnostics,
+        "profile": {
+            "maximum_age_seconds": _seconds(profile.maximum_age)
+            if profile.maximum_age is not None
+            else None,
+            "required_tag": profile.required_tag,
+            "minimum_confidence": profile.minimum_confidence,
+            "allow_degraded": profile.allow_degraded,
+            "require_independent_fallback": profile.require_independent_fallback,
+        },
     }
 
 
@@ -465,4 +701,6 @@ def _source_mapping_to_dict(value: SourceMapping) -> dict[str, object]:
         "semantically_verified": value.semantically_verified,
         "consumer_tags": sorted(value.consumer_tags),
         "upstream_dependency_id": value.upstream_dependency_id,
+        "categorical_mapping": dict(value.categorical_mapping),
+        "depends_on_entities": sorted(value.depends_on_entities),
     }

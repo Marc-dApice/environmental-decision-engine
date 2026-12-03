@@ -13,6 +13,10 @@ Assistant compatibility is documented separately.
 - Synthetic configuration fixture and contract-derived unit test harness.
 - Architecture decisions, milestone register, supported-version baseline, security boundary,
   and continuation record.
+- Portable source resolution with unit and category normalisation, consumer-scoped eligibility,
+  precedence, timed failover, recovery validation, conflicts and dependency checks.
+- Resolved Input Entity descriptors, optional v1 publication fields, an inert standalone
+  example and independent synthetic acceptance tests.
 
 ## [0.1.0-alpha.1] - Unreleased
 

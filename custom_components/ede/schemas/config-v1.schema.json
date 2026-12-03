@@ -1,10 +1,10 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/Marc-dApice/environmental-decision-engine/blob/main/custom_components/ede/schemas/config-v1.schema.json",
-  "title": "Environmental Decision Engine configuration v1 foundation",
+  "title": "Environmental Decision Engine configuration v1",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "revision", "domains", "logical_inputs", "source_mappings", "rules"],
+  "required": ["schema_version", "revision"],
   "properties": {
     "schema_version": { "const": 1 },
     "revision": { "type": "string", "minLength": 1 },
@@ -21,7 +21,7 @@
       "items": { "$ref": "#/$defs/sourceMapping" }
     },
     "rules": {
-      "description": "Reserved for the typed Milestone D rule contract; non-empty arrays are rejected in Milestone A.",
+      "description": "Reserved for the typed Milestone D rule contract. The array must be empty.",
       "type": "array",
       "maxItems": 0
     }
@@ -42,7 +42,7 @@
     "domain": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["identifier", "enabled", "settings"],
+      "required": ["identifier"],
       "properties": {
         "identifier": { "$ref": "#/$defs/slug" },
         "enabled": { "type": "boolean" },
@@ -55,6 +55,42 @@
       "properties": {
         "minimum": { "type": "number" },
         "maximum": { "type": "number" }
+      }
+    },
+    "publicationProfile": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "maximum_age_seconds": {
+          "anyOf": [{ "$ref": "#/$defs/positiveSeconds" }, { "type": "null" }]
+        },
+        "required_tag": {
+          "anyOf": [{ "$ref": "#/$defs/slug" }, { "type": "null" }]
+        },
+        "minimum_confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "allow_degraded": { "type": "boolean" },
+        "require_independent_fallback": { "type": "boolean" }
+      }
+    },
+    "entityId": {
+      "type": "string",
+      "pattern": "^[a-z_]+\\.[a-z0-9_]+$"
+    },
+    "publication": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "display_name": { "type": ["string", "null"], "minLength": 1 },
+        "suggested_entity_id": {
+          "anyOf": [{ "$ref": "#/$defs/entityId" }, { "type": "null" }]
+        },
+        "platform": { "enum": ["sensor", "binary_sensor", null] },
+        "device_class": { "type": ["string", "null"], "minLength": 1 },
+        "state_class": { "enum": ["measurement", null] },
+        "suggested_display_precision": { "type": ["integer", "null"], "minimum": 0, "maximum": 9 },
+        "diagnostics": { "type": "boolean", "default": true },
+        "profile": { "$ref": "#/$defs/publicationProfile" }
       }
     },
     "logicalInput": {
@@ -76,6 +112,14 @@
         },
         "unit": { "type": ["string", "null"], "minLength": 1 },
         "measurement_semantics": { "type": "string", "minLength": 1 },
+        "measurement_kind": {
+          "enum": ["unspecified", "instantaneous", "accumulated", "monotonic_counter",
+                   "resettable_counter", "session"]
+        },
+        "measurement_scope": { "type": ["string", "null"], "minLength": 1 },
+        "conflict_policy": { "enum": ["prefer_priority", "withhold"] },
+        "conflict_tolerance": { "type": "number", "minimum": 0 },
+        "publication": { "$ref": "#/$defs/publication" },
         "allowed_values": {
           "type": "array",
           "items": { "type": "string", "minLength": 1 },
@@ -108,18 +152,14 @@
         "integration_domain",
         "entity_id",
         "data_type",
-        "measurement_boundary",
-        "semantically_verified"
+        "measurement_boundary"
       ],
       "properties": {
         "identifier": { "$ref": "#/$defs/dottedIdentifier" },
         "logical_input_id": { "$ref": "#/$defs/dottedIdentifier" },
         "physical_source_id": { "$ref": "#/$defs/dottedIdentifier" },
         "integration_domain": { "$ref": "#/$defs/slug" },
-        "entity_id": {
-          "type": "string",
-          "pattern": "^[a-z_]+\\.[a-z0-9_]+$"
-        },
+        "entity_id": { "$ref": "#/$defs/entityId" },
         "data_type": {
           "enum": ["boolean", "categorical", "number", "text"]
         },
@@ -144,6 +184,15 @@
         },
         "upstream_dependency_id": {
           "anyOf": [{ "$ref": "#/$defs/dottedIdentifier" }, { "type": "null" }]
+        },
+        "categorical_mapping": {
+          "type": "object",
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        },
+        "depends_on_entities": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/entityId" },
+          "uniqueItems": true
         }
       }
     }
