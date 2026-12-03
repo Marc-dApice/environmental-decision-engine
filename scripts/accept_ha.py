@@ -9,15 +9,18 @@ import sys
 import tempfile
 import zipfile
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from homeassistant import bootstrap as ha_bootstrap
 from homeassistant import loader
 from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
+from homeassistant.components.recorder.history import get_significant_states
 from homeassistant.const import __version__
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.recorder import get_instance
 from playwright.async_api import async_playwright
 
 PRIMARY = "sensor.synthetic_primary"
@@ -219,6 +222,15 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
         lambda: registry.async_get("sensor.ede_sm_custom_dquick_uprobe") is not None,
         "native quick mapping and registered entity",
     )
+    options = await hass.config_entries.options.async_init(entry.entry_id)
+    option_form = await hass.config_entries.options.async_configure(
+        options["flow_id"], {"next_step_id": "notifications"}
+    )
+    notifications = await hass.config_entries.options.async_configure(
+        option_form["flow_id"], {"local_notifications": True, "minimum_severity": "info"}
+    )
+    assert notifications["type"] == "create_entry", notifications
+    await hass.async_block_till_done()
 
     async with aiohttp.ClientSession() as session:
         socket_endpoint = f"{endpoint}/api/websocket"
@@ -343,8 +355,13 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
             assert any(event["category"] == "failover_initiated" for event in events)
             assert any(event["category"] == "preferred_source_restored" for event in events)
             assert hass.services.async_services().get("ede", {}) == {}
+            request_id += 1
+            await ws.send_json({"id": request_id, "type": "persistent_notification/get"})
+            result = await ws.receive_json()
+            assert result["id"] == request_id and result["success"], result
+            assert any(row["title"] == "EDE incident" for row in result["result"]), result
             print(
-                "Verified reports, independent poll evidence, diagnostics, incidents and services",
+                "Verified reports, diagnostics, incident events, in-app notifications and services",
                 flush=True,
             )
             source(PRIMARY, "20")
@@ -360,11 +377,10 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
             assert all("simulation" not in event for event in events)
             print("Verified independent simulation, audit and expiry", flush=True)
             if browser:
-                if __version__.startswith("2026.12."):
-                    request_id += 1
-                    await ws.send_json({"id": request_id, "type": "http/config/promote"})
-                    result = await ws.receive_json()
-                    assert result["id"] == request_id and result["success"], result
+                request_id += 1
+                await ws.send_json({"id": request_id, "type": "http/config/promote"})
+                result = await ws.receive_json()
+                assert result["id"] == request_id and result["success"], result
                 await render(endpoint, port, token, entry.entry_id, owner.id)
             renamed = registry.async_update_entity(
                 PRIMARY, new_entity_id="sensor.synthetic_renamed"
@@ -382,7 +398,35 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
             await wait_for(
                 lambda: hass.states.is_state(OUTPUT, "unavailable"), "loss of every eligible source"
             )
+            await verify_recorder(hass, started)
     return entry.entry_id, entry.runtime_data.path
+
+
+async def verify_recorder(hass: HomeAssistant, started: datetime) -> None:
+    recorder = get_instance(hass)
+    async with asyncio.timeout(8):
+        while True:
+            await recorder.async_block_till_done()
+            history = await recorder.async_add_executor_job(
+                partial(
+                    get_significant_states,
+                    hass,
+                    started,
+                    datetime.now(UTC),
+                    [OUTPUT],
+                    significant_changes_only=False,
+                    include_start_time_state=False,
+                )
+            )
+            sources = {
+                item.attributes.get("active_source")
+                for item in history.get(OUTPUT, [])
+                if not isinstance(item, dict) and item.state == "20.0"
+            }
+            if {"source.primary", "source.backup"} <= sources:
+                break
+            await asyncio.sleep(0.2)
+    print("Verified Recorder retained both source provenances at the same value", flush=True)
 
 
 async def render(url: str, port: int, token: str, entry_id: str, user_id: str) -> None:
@@ -417,6 +461,41 @@ async def render(url: str, port: int, token: str, entry_id: str, user_id: str) -
         await page.get_by_role("button", name="Reliability history", exact=True).click()
         await page.get_by_text("Request success", exact=True).wait_for(timeout=12000)
         print("Verified rendered mobile panel, entity ID and reliability headers", flush=True)
+        await page.set_viewport_size({"width": 1260, "height": 840})
+        await page.get_by_role("button", name="Source health", exact=True).click()
+        await page.get_by_text(PRIMARY, exact=True).wait_for(timeout=12000)
+        await page.evaluate(
+            """async output => {
+              const hass = document.querySelector("home-assistant").hass;
+              await hass.callWS({type: "lovelace/dashboards/create",
+                title: "Synthetic EDE pilot", url_path: "ede-pilot", show_in_sidebar: false});
+              await hass.callWS({
+                type: "lovelace/config/save", url_path: "ede-pilot",
+                config: {views: [{
+                  title: "Synthetic EDE pilot", path: "pilot",
+                  cards: [{type: "entities", entities: [output]}]
+                }]}
+              });
+            }""",
+            OUTPUT,
+        )
+        await page.goto(f"{url}/ede-pilot/pilot")
+        try:
+            await page.get_by_text("EDE SM \N{EN DASH} Canopy", exact=True).wait_for(timeout=12000)
+        except Exception:
+            view = await page.evaluate("""() => {
+              const text = root => Array.from(root.children).map(el =>
+                (el.shadowRoot ? text(el.shadowRoot) : text(el)) ||
+                (el.checkVisibility?.() && el.textContent ? el.textContent.trim() : "")
+              ).filter(Boolean).join(" | ");
+              return text(document.body).slice(-1800);
+            }""")
+            print(f"Dashboard view {page.url}, {view}", flush=True)
+            raise
+        print(
+            "Verified rendered desktop panel and ordinary dashboard entity consumption", flush=True
+        )
+        await context.close()
         await browser.close()
 
 
@@ -425,7 +504,18 @@ async def main(archive: Path, browser: bool) -> None:
     with tempfile.TemporaryDirectory(prefix="ede-accept-") as temp:
         config = Path(temp)
         with zipfile.ZipFile(archive) as package:
-            package.extractall(config / "custom_components" / "ede")
+            members = package.namelist()
+            if "manifest.json" in members and all(
+                not member.startswith("custom_components/") for member in members
+            ):
+                target = config / "custom_components" / "ede"
+            elif "custom_components/ede/manifest.json" in members and all(
+                member.startswith("custom_components/ede/") for member in members
+            ):
+                target = config
+            else:
+                raise ValueError("Use an EDE distribution or recovery ZIP")
+            package.extractall(target)
         storage = config / ".storage"
         storage.mkdir()
         (storage / "onboarding").write_text(

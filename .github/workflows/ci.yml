@@ -63,8 +63,16 @@ jobs:
 
       - name: Render and exercise the exact integration ZIP
         run: |
+          python -m pip uninstall -y environmental-decision-engine
           python -m playwright install --with-deps chromium
           python scripts/accept_ha.py dist/d0/ede.zip --browser
+
+      - name: Retain the validated local release candidate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ede-d0-candidate
+          path: dist/d0/
+          if-no-files-found: error
 
   metadata:
     name: Home Assistant manifest and managed repository
@@ -77,4 +85,5 @@ jobs:
         if: ${{ !github.event.repository.private }}
         with:
           category: integration
+          comment: "false"
 

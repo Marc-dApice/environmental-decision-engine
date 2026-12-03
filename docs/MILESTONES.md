@@ -64,7 +64,9 @@ SQLite. D0 brings forward native monitoring acceptance.
 
 ## Milestone D0 — Installable HACS monitoring pilot
 
-Status: **in progress**. Target `v0.1.0-alpha.1`.
+Status: **in progress**. The local candidate `v0.1.0-alpha.1` passed the essential package
+workflow on isolated Core 2026.12.0. See the [D0 handover](D0_HANDOVER.md) for remaining
+acceptance and publication gates.
 
 Local implementation, exact-package isolated Home Assistant acceptance, approved GitHub
 prerelease publication and actual managed installation each require separate evidence. On

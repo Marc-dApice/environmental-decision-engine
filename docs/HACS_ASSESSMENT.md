@@ -1,39 +1,38 @@
 # HACS / Marketplace packaging assessment
 
-Assessment date: 2026-12-02
+Assessment date: 2026-12-03
 
 Current official integration repository requirements were reviewed at:
 
 - <https://www.hacs.xyz/docs/publish/start/>
 - <https://www.hacs.xyz/docs/publish/integration/>
 - <https://contributors.home-assistant.io/core/integrations/manifest/>
+- <https://contributors.home-assistant.io/marketplace/reference/repository-structure/>
+- <https://contributors.home-assistant.io/marketplace/guides/releases/>
 
 ## Prepared
 
 - Exactly one integration directory: `custom_components/ede/`.
 - Required runtime foundation files are kept inside that directory.
-- Root `hacs.json`, README, manifest, strings, translations, and version metadata exist.
+- Root `hacs.json`, README, manifest, strings, translations, version metadata, a local
+  brand icon and an integrated panel asset are present.
 - Manifest domain/name/codeowner/documentation/issue tracker/version fields are present.
 - The staged Home Assistant minimum is `2026.12.0`. The isolated secondary target is `2026.11.3`.
 - Portable core has no runtime third-party dependencies.
-- CI skeleton uses read-only permissions and pinned action commit SHAs.
+- CI uses read-only permissions and pinned action commits. Local ZIPs pass extracted-package
+  runtime checks on Core 2026.12.0. The distribution ZIP root contains integration files.
 
-## Blocking release readiness
+## Publication and actual managed acceptance
 
-- No native config flow or Home Assistant runtime setup exists; `config_flow` is deliberately
-  false.
-- No isolated Home Assistant install/setup/reload/unload test has been performed.
-- No brand `icon.png` exists or has owner-approved redistribution provenance.
-- No owner-selected OSI licence exists.
-- The proposed repository is not public and was not created or modified in this increment.
-- No release ZIP, checksum, exact-artifact install/upgrade/rollback evidence, or observed remote CI
-  exists.
-- HACS/Marketplace validation has not been run against a remote repository.
-- Documentation is foundation-level and does not yet describe a usable integration UI.
+Core 2026.12.0 uses the built-in Marketplace for HACS-managed integrations. The package metadata
+names the commit-produced `ede.zip`. Enable pre-releases when selecting the intended alpha.
+The candidate is available for local engineering review. Publication awaits the licence and
+repository approvals, CI, exact repository validation and remaining acceptance cases. See the
+[D0 handover](D0_HANDOVER.md) and [installation guide](../INSTALLATION.md).
 
-Therefore the repository is **not HACS/Marketplace ready and not ready for installation review**.
-The Python wheel/sdist build is a development packaging check, not the future integration release
-artifact.
+The GitHub API returned not found for the proposed destination with current access.
+Marketplace retrieval requires a public repository. Returning to private leaves previously
+downloaded copies in circulation and blocks new retrievals.
 
 ## Name/domain collision evidence
 

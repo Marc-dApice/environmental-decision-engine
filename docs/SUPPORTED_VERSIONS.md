@@ -4,7 +4,7 @@
 
 | Component | Baseline | Evidence status |
 | --- | --- | --- |
-| Home Assistant Core | **2026.12.0** primary, **2026.11.3** secondary | Core 2026.12.0 isolated D0 package fixture. Secondary tagged source reviewed |
+| Home Assistant Core | **2026.12.0** primary, **2026.11.3** secondary | Both versions passed the isolated D0 package monitoring workflow |
 | Python | Minimum **3.14.2** in both tagged `pyproject.toml` files, upstream development pin **3.14.10** | Portable suite ran on Windows Python 3.14.2 |
 | Frontend | **20261125.4** for 2026.12.0, **20261028.8** for 2026.11.3 | Manifest pins verified and D0 panel rendered against the primary version |
 | Supervisor / HA OS | **2026.11.0 / 18.5** | Household deployment context supplied by the owner. Neither is a dependency |
@@ -18,16 +18,16 @@ changes from `2.0.54` to `2.1.9`. EDE has no runtime package dependency on any o
 
 | Area | Source review and effect on EDE |
 | --- | --- |
-| Sensor and binary sensor platforms | The existing portable sensor/binary sensor type and metadata model still applies. Core sensor changes include sentinel use. EDE imports no native platform API until E. Timestamp metrics use aware datetimes in the projection. |
+| Sensor and binary sensor platforms | D0 implements the native platforms over the existing portable descriptors. Core sensor changes include sentinel use. Timestamp metrics use aware datetimes in the projection. |
 | Names and registry | Core/frontend use registry-based contextual names. The 2026.12 tag revises optional sentinel handling in entity and registry helpers. EDE supplies an owner-qualified default name and creation suggestion as separate fields. Registry unique ID is authoritative across renames. Avoid building names from `friendly_name` or repeating the device or integration name. |
 | Visual picker | The tagged entity picker renders contextual entity names, has optional ID display and uses recognised filters such as device class. The code does not establish rendered ordering, registry rename behaviour or component search results. Exercise a dashboard, automation and rule picker with identically labelled Source and Rule outputs in E–G. |
 | Config entries | Use a single config-flow reload path. Core 2026.12 enforces the incompatibility between reload-on-update flow helpers and config-entry update listeners. Check the runtime setup and unload return contracts for custom integrations on both targets. |
-| Storage | Core `Store` resets delayed-write state when cleaning up a timer in 2026.12. EDE history uses stdlib SQLite. E should use supported HA storage for lightweight config/registry metadata and run dedicated history operations on one owned worker outside the event loop. |
+| Storage | Core `Store` resets delayed-write state when cleaning up a timer in 2026.12. D0 uses config entry options and runs dedicated SQLite operations on a serial worker. |
 | Reports and events | Both tags expose `async_track_state_report_event` for unchanged state and `async_track_state_change_event` for updates/removals. Use their per-entity keyed listeners and unload callbacks. Preserve `last_reported` and provider observation time as separate evidence, and handle restored states explicitly. The 2026.12 event bus adjusts sentinel handling for legacy direct listener arguments. |
 | Diagnostics | Both tags provide the integration diagnostic boundary. Use the portable redacted export for EDE payloads. Cover registry metadata and native download separately. |
 | Recorder and statistics | 2026.12 changes Recorder history/statistics and adds database usage features. Rolling EDE reliability and incident counts do not use native long-term statistics. Resolved cumulative levels remain ineligible for EDE totals. Isolated tests must still inspect writes, timestamps, native statistics and Energy selector behaviour. |
-| Notification actions | `notify.send_message` remains the entity action. The 2026.12 tag changes notify schema keys to action argument enums. EDE emits a local event contract in E and leaves destination routing to explicit integration/automation configuration. |
-| Custom frontend | 2026.12 removes the remaining Material Web Components list elements. The Marketplace also adds ZIP packaging for dashboard plugins. EDE is a single integration and ships no frontend asset here. Prefer supported selector, panel and dashboard APIs when building F. |
+| Notification actions | `notify.send_message` remains the entity action. The 2026.12 tag changes notify schema keys to action argument enums. D0 emits local incident events and optionally uses built-in persistent notifications. |
+| Custom frontend | 2026.12 removes the remaining Material Web Components list elements. EDE packages its module in one integration and uses the supported custom panel registration. |
 
 The compatibility review changes Milestone A's target metadata and Milestone B's default
 entity naming convention. No deployed entity or configuration entry needs migration at this

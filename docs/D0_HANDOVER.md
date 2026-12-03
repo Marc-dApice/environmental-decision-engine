@@ -15,16 +15,16 @@ was open. The owner's managed-installation preference applies.
 | Area | Implemented or evidenced locally | Remaining acceptance |
 | --- | --- | --- |
 | Native runtime | Empty entry, native quick-add form, config reload, sensor and binary sensor, scoped report listeners, registry binding and local events | Extended multiple-instance, registry and unload stress tests |
-| Assurance | Silent expiry, equal-value fallback, distinct unchanged reports for recovery, separate request evidence and SQLite history | Sustained load, Recorder writes and long-term statistics |
+| Assurance | Silent expiry, equal-value fallback, distinct unchanged reports for recovery, separate request evidence and SQLite history. Recorder stored both source provenances at the same value | Sustained load, long-term statistics, baseline Recorder activity and Energy eligibility |
 | Configuration | Admin field editing, cached preview, private v1 backup, staged import, previous revision and retained publication semantics | Refined native attribute and priority editing, broader external dependency validation, concurrent activation tests |
-| Incidents | Local `ede_incident` dispatch, persisted attempt evidence, optional HA persistent notifications and acknowledgement | Rendered notification receipt, external destinations and scheduled maintenance UI |
+| Incidents | Local `ede_incident` dispatch, persisted attempt evidence, HA persistent notification verified through its native API, and acknowledgement | Rendered notification receipt, external destinations and scheduled maintenance UI |
 | Diagnostics | Native summary, redacted text/JSON, local copy control and unavailable rule context | Browser clipboard and native diagnostic download acceptance |
 | Simulation | Separate in-memory monitor, exact mapping, bounded expiry, cancellation and audit | Isolated acceptance of every fault kind, event timing and restart scenario |
-| Frontend | Packaged admin panel and rendered mobile workflow | Full desktop, dark theme, keyboard, native dashboard and automation editor acceptance |
+| Frontend | Packaged admin panel rendered at mobile and desktop widths. A native dashboard rendered the EDE Source Manager name | Dark theme, keyboard, picker search and automation editor acceptance |
 | Distribution | Commit-sourced ZIPs, checksums, brand icon, metadata and staged CI | Observed remote CI, listing validation, actual Marketplace prerelease install, update and rollback |
 
 The fixture uses Windows Python 3.14.2, Core 2026.12.0 and frontend 20261125.4 with
-synthetic state and users. Core 2026.11.3 remains the secondary source-reviewed target.
+synthetic state and users. Core 2026.11.3 passed the secondary packaged runtime workflow.
 Raspberry Pi 5, Supervisor 2026.11.0 and HA OS 18.5 are the intended household environment.
 
 ## Contracts and storage
@@ -50,17 +50,25 @@ Raspberry Pi 5, Supervisor 2026.11.0 and HA OS 18.5 are the intended household e
 The portable venv runs Ruff, pytest and the Python build. The isolated Core venv runs native
 acceptance, mypy against Core types and its own dependency audit.
 
-| Command | Scope |
+| Command | Result |
 | --- | --- |
-| `python -m ruff format --check .` and `python -m ruff check .` | Formatting and lint |
-| `python -m mypy --follow-imports=silent` | Strict application and test typing |
-| `python -m pytest -q` | Portable branch coverage and synthetic schema contracts |
-| `python scripts/check_core_boundary.py` | Portable dependency boundary |
-| `node --check custom_components/ede/frontend/ede-panel.js` | JavaScript syntax |
-| `python -m build`, `python -m pip check` and `python -m pip_audit --progress-spinner off` | Python build, dependencies and advisory audit |
-| `gitleaks git --log-opts=--all --redact --no-banner .` | Reachable local history |
-| `python scripts/build_release.py --output dist/d0` | Commit-sourced ZIPs and checksums |
-| `python scripts/accept_ha.py dist/d0/ede.zip --browser` | Extracted package and rendered Chromium |
+| `python -m ruff format --check .` and `python -m ruff check .` | Passed, Ruff 0.14.8 |
+| `python -m mypy --follow-imports=silent` | Passed, strict mypy 1.18.2 against the installed Core dependencies |
+| `python -m pytest -q` | 151 passed, 94.39% branch-aware portable coverage. Pytest 9.0.3, pytest-cov 7.0.0, coverage 7.18.0 and jsonschema 4.26.0 |
+| `python scripts/check_core_boundary.py` | Passed for 22 files |
+| `node --check custom_components/ede/frontend/ede-panel.js` | Passed, Node 24.19.0 |
+| `python -m build --outdir dist/d0-python` and `python -m pip check` | Wheel and sdist built with build 1.3.0. Both venvs passed dependency consistency |
+| `python -m pip_audit --progress-spinner off` and `python -m pip_audit --path .venv/Lib/site-packages --progress-spinner off` | No known advisories after updating the Core test venv from pip 25.3 to 26.3. The advisory database skipped the unpublished EDE package |
+| `gitleaks git --log-opts=--all --redact --no-banner .` and `gitleaks dir --max-archive-depth 1 --redact --no-banner dist/d0` | Gitleaks 8.30.1 reported no leaks in reachable history or release assets |
+| `python scripts/build_release.py --output dist/d0` and the same command with `--output dist/d0-repeat` | Repeated ZIPs match. Each archive is re-opened and its members are matched to the committed tree |
+| `python scripts/accept_ha.py dist/d0/ede.zip --browser` | Passed Core 2026.12.0 and Playwright 1.65.3 Chromium. The Windows test host logged a transient connection reset during browser navigation. Assertions passed |
+
+The controlled primary delivered 1 of 3 expected opportunities. The backup kept the logical
+input available after its initial reports. The history denominator includes a brief startup
+interval while no reports were yet present. An isolated restart retained reliability and
+diagnostics and withheld cached states. One short fixture occupied about 100 KiB of EDE
+history. This is a fixture measurement. Sustained load and Raspberry Pi performance remain
+open.
 
 ## Publication gates
 
