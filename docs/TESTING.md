@@ -29,10 +29,17 @@ coverage over the integration Python package, including the pure descriptor modu
 JSON Schema dev dependency compares both examples and their canonical exports with Draft 2020-12.
 See [Milestone B traceability](MILESTONES.md#milestone-b--source-management-and-resolved-input-entities).
 
+Milestone C uses a deterministic clock, synthetic sources, temporary SQLite files, a simulated
+notification sink and redaction canaries. The JSON Schema suite validates generated incidents,
+generated diagnostics and the documented diagnostic fixture. The milestone register lists tests
+by requirement. The local security checks include a dependency audit, credential-pattern scan,
+and verification that redaction canaries never reach exported diagnostics or their stored records.
+The Windows test environment uses `tzdata` for portable IANA timezone fixtures.
+
 ## Deferred evidence layers
 
 - Future schema/storage migrations.
-- Reliability math, persistence and incident correlation.
+- Home Assistant binding for reliability history, storage lifecycle and notifications.
 - Incident, diagnostic, decision, energy, override, and simulation tests.
 - Isolated Home Assistant setup/config-flow/reload/unload/entity/storage tests.
 - Native entity registration and actual automation-editor enum options.

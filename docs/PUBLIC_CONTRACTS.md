@@ -6,19 +6,20 @@ versioning, migration, and deprecation rules.
 
 | Contract | Current version | Status | Owner/module |
 | --- | ---: | --- | --- |
-| Portable core contract | 2 | Source management and resolved snapshots | `core/version.py` |
-| Configuration schema | 1 | Additive resolution/publication fields | `schemas/config-v1.schema.json` |
+| Portable core contract | 3 | Source management and system assurance | `core/version.py` |
+| Configuration schema | 1 | Additive assurance settings | `schemas/config-v1.schema.json` |
 | Observation snapshot | 1 | Implemented foundation | `core/observation.py` |
 | Logical input contract | 1 | Implemented foundation | `core/contracts.py` |
 | Source mapping | 1 | Implemented foundation | `core/contracts.py` |
 | Domain module interface | 1 | Implemented foundation | `core/domains/` |
 | Decision snapshot | — | Milestone D | not implemented |
-| Incident event `ede_incident` | — | Milestone C/E | not implemented |
+| Incident event `ede_incident` | 1 | Portable local outbox and simulated sink | `core/incidents.py` |
 | Reason-code register | — | Milestone D | not implemented |
 | Resolved input and source reasons | 1 | Implemented and locally verified | `core/source_manager.py` |
-| Publication descriptor and state projection | 1 | Implemented and locally verified | `publication.py` |
+| Publication descriptor and state projection | 2 | Component ownership and optional assurance outputs | `publication.py`, `assurance_publication.py` |
 | Native entity registration | — | Milestone E | Adapter lifecycle |
-| Diagnostic export | — | Milestone C | not implemented |
+| Diagnostic export | 1 | Redacted JSON/text and future rule context | `core/diagnostic.py` |
+| Assurance history | 2 | SQLite with v1 migration | `core/history.py` |
 | Future execution adapter | — | interface only after decision engine | not implemented |
 
 ## Observation semantics
@@ -84,6 +85,35 @@ unexpected category and numeric bounds violation.
 | Categorical | `sensor` | Native `enum` with the full logical vocabulary |
 | Text | `sensor` | Plain state with native text limits |
 
+### Ownership and naming
+
+| Owner in `ede_source` | Entity-ID prefix | Default name prefix |
+| --- | --- | --- |
+| `source_manager` | `ede_sm_` | EDE SM |
+| `rule_manager` | `ede_rm_` | EDE RM |
+| `health_monitor` | `ede_hm_` | EDE HM |
+| `incident_manager` | `ede_im_` | EDE IM |
+| `execution_manager` | `ede_em_` | EDE EM |
+| `system` | `ede_sys_` | EDE SYS |
+
+All components publish under integration domain `ede`. Ownership is part of the descriptor
+and is included in every projected state, even with optional provenance disabled.
+`active_source` identifies the selected physical provider separately. The registry identity,
+user name, and owner attribute survive source switches and eventual owner renames.
+
+Example creation suggestions are `sensor.ede_sm_outdoor_temperature` and
+`sensor.ede_rm_indoor_temperature_target`. A default name could read
+“EDE SM – Outdoor temperature.” Generic defaults encode stable keys without ambiguous
+separator normalisation. Valid explicit v1 names and IDs remain overrides. A combined plan
+rejects duplicate identities and suggestions. Home Assistant allocates actual IDs across
+instances. A Source Manager key retains the existing instance/logical-ID format. The
+Rule, Health, Incident, Execution and System keys also encode the stable owner.
+
+The tagged picker uses contextual registry names and optional entity-ID display. EDE's
+owner-qualified defaults give the picker displayable information. The custom attribute
+serves machine consumers and is independent of the picker's filters. See
+[compatibility and rendered acceptance](SUPPORTED_VERSIONS.md).
+
 Numeric classes currently validated are temperature, power, battery, humidity and energy.
 Other numeric values can use a generic sensor. Structured observations have no scalar
 publication contract. A visible text state must fit Home Assistant's 255-character limit and
@@ -118,6 +148,19 @@ an entity a candidate for the Energy dashboard. Actual eligibility and history a
 checks. See [sensor statistics](https://contributors.home-assistant.io/core/entities/sensor/#long-term-statistics),
 [Recorder](https://www.home-assistant.io/integrations/recorder/), and the
 [Energy dashboard requirements](https://www.home-assistant.io/docs/energy/faq/).
+
+### Assurance outputs
+
+The Health Monitor owns opt-in physical delivery reliability for Today, 30 days and 90 days,
+physical availability, health, last successful observation, logical availability, utilisation and
+redundancy coverage. A missing denominator publishes unavailable. Health's portable `unknown`
+is excluded from enum options and represented by native unavailability. Last observation is
+a timestamp descriptor. Percentages use `%`. Rolling metrics have no cumulative state class.
+
+The Incident Manager owns active and critical incident counts and attention required. Its small
+aggregate set is optional and generated when inputs or sources exist. A parent incident stands
+for correlated children in aggregate counts, and child evidence remains available.
+See the [assurance and persistence contracts](SYSTEM_ASSURANCE.md).
 
 ## Planned entity vocabulary
 

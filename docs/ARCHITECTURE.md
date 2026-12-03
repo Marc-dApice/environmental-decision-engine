@@ -46,6 +46,13 @@ immutable resolved snapshots to both rule consumers and a publication profile. R
 entity metadata and identity are derived at the adapter boundary. See
 [ADR 0004](architecture/decisions/0004-resolved-input-publication.md).
 
+The assurance coordinator turns the same evidence into separate physical-source delivery,
+resolved-input availability, incident and diagnostic records. SQLite history runs independently
+of Home Assistant Recorder. A host tick or report advances confirmed coverage. Interruption
+closes coverage, and restart waits for fresh evidence. Entity ownership and name prefixes are
+central contracts. See [ADR 0005](architecture/decisions/0005-assurance-and-component-ownership.md)
+and [system assurance](SYSTEM_ASSURANCE.md).
+
 For Home Assistant wiring, validate the imported configuration and publication plan together
 before committing a revision. Subscribe only to mapped source entities. A verified
 `state_reported` event can carry unchanged evidence, subject to source semantics and a

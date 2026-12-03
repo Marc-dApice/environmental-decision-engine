@@ -3,8 +3,10 @@
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
+from datetime import datetime
 from enum import StrEnum
 
+from .core.components import Component
 from .core.configuration import EDEConfiguration, measurement_scopes
 from .core.contracts import (
     RESERVED_STATES,
@@ -116,6 +118,11 @@ class PublicationDescriptor:
     suggested_display_precision: int | None
     eligibility_profile: str
     diagnostics: bool
+    owner: Component = Component.SOURCE_MANAGER
+
+    @property
+    def ownership_attributes(self) -> tuple[tuple[str, ScalarValue | None], ...]:
+        return (("ede_source", self.owner.value),)
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,12 +130,16 @@ class PublishedState:
     """Compact state projection suitable for comparing before a Recorder write."""
 
     available: bool
-    value: ScalarValue | None
+    value: ScalarValue | datetime | None
     attributes: tuple[tuple[str, ScalarValue | None], ...]
 
 
 def describe_input(
-    contract: LogicalInputContract, instance_id: str, measurement_scope: str | None = None
+    contract: LogicalInputContract,
+    instance_id: str,
+    measurement_scope: str | None = None,
+    *,
+    owner: Component = Component.SOURCE_MANAGER,
 ) -> PublicationDescriptor | None:
     """Translate the generic publication intent into native metadata."""
     options = contract.publication
@@ -175,15 +186,18 @@ def describe_input(
         raise ContractError("power device class requires a non-cumulative value")
     # Escape underscores before encoding logical separators. The suggestion is a creation hint.
     object_id = contract.identifier.replace("_", "_u").replace(".", "_d")
-    suggestion = options.suggested_entity_id or f"{platform}.ede_{object_id}"
+    suggestion = options.suggested_entity_id or f"{platform}.{owner.entity_prefix}{object_id}"
     domain, _, object_name = suggestion.partition(".")
     if domain != platform or not _OBJECT_ID.fullmatch(object_name) or len(suggestion) > 255:
         raise ContractError("suggested entity ID must be a valid platform ID up to 255 characters")
+    # Preserve the existing Source Manager key. Other owners have a disjoint key space.
+    owner_key = "" if owner is Component.SOURCE_MANAGER else f"{owner.value}:"
+    name = options.display_name or f"EDE {owner.short_name} \N{EN DASH} {contract.display_name}"
     return PublicationDescriptor(
         logical_input=contract.identifier,
-        unique_id=f"{len(instance_id)}:{instance_id}:{contract.identifier}",
+        unique_id=f"{len(instance_id)}:{instance_id}:{owner_key}{contract.identifier}",
         suggested_entity_id=suggestion,
-        name=options.display_name or contract.display_name,
+        name=name,
         platform=platform,
         signature=PublicationSignature(
             data_type,
@@ -198,6 +212,7 @@ def describe_input(
         suggested_display_precision=precision,
         eligibility_profile=options.profile.name,
         diagnostics=options.diagnostics,
+        owner=owner,
     )
 
 
@@ -208,6 +223,7 @@ def prepare_publication(
     retained_signatures: Mapping[str, PublicationSignature] | None = None,
     registry_entities: Mapping[str, str] | None = None,
     external_dependencies: Mapping[str, Iterable[str]] | None = None,
+    other_outputs: Iterable[PublicationDescriptor] = (),
 ) -> tuple[PublicationDescriptor, ...]:
     """Validate metadata, revision compatibility, and known graph links before activation.
 
@@ -241,6 +257,11 @@ def prepare_publication(
             descriptors.append(descriptor)
         except ContractError as err:
             raise ConfigurationError(f"$.logical_inputs[{index}].publication", str(err)) from err
+    all_outputs = (*descriptors, *other_outputs)
+    for field in ("unique_id", "suggested_entity_id"):
+        values = [getattr(item, field) for item in all_outputs]
+        if len(values) != len(set(values)):
+            raise ConfigurationError("$.logical_inputs", f"duplicate publication {field}")
     try:
         validate_feedback(configuration.source_mappings, aliases, external_dependencies)
     except ContractError as err:
@@ -256,7 +277,8 @@ def _valid_text(value: str) -> bool:
 def project_state(descriptor: PublicationDescriptor, result: ResolvedInput) -> PublishedState:
     """Publish normalised state and optional compact provenance without raw data or clocks."""
     if (
-        descriptor.logical_input != result.logical_input_id
+        descriptor.owner is not Component.SOURCE_MANAGER
+        or descriptor.logical_input != result.logical_input_id
         or descriptor.eligibility_profile != result.eligibility_profile.name
         or descriptor.signature.data_type is not result.data_type
         or descriptor.signature.unit != result.unit
@@ -280,4 +302,4 @@ def project_state(descriptor: PublicationDescriptor, result: ResolvedInput) -> P
         if descriptor.diagnostics
         else ()
     )
-    return PublishedState(available, value, attributes)
+    return PublishedState(available, value, descriptor.ownership_attributes + attributes)

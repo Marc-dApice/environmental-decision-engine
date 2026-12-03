@@ -29,7 +29,7 @@ def test_manifest_and_hacs_baselines_are_consistent() -> None:
     assert manifest["version"] == "0.1.0-alpha.1"
     assert manifest["requirements"] == []
     assert manifest["config_flow"] is False
-    assert hacs["homeassistant"] == "2026.11.3"
+    assert hacs["homeassistant"] == "2026.12.0"
 
 
 def test_v1_json_schema_accepts_both_examples_and_canonical_exports() -> None:

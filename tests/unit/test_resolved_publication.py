@@ -124,7 +124,7 @@ def test_boolean_false_and_disabled_optional_attributes() -> None:
     manager.ingest("mapping.synthetic.primary", SourceReport("off", None, NOW))
     result = project_state(plan, manager.resolve(LOGICAL, NOW, "publication"))
     assert result.available and result.value is False
-    assert not result.attributes
+    assert result.attributes == (("ede_source", "source_manager"),)
     with pytest.raises(ContractError, match="does not match"):
         project_state(plan, manager.resolve(LOGICAL, NOW))
 
@@ -356,6 +356,7 @@ def test_observed_state_projection_changes_on_equal_value_failover_but_not_each_
     attrs = dict(selected.attributes)
     assert attrs["active_source"] == "synthetic.secondary" and attrs["fallback_active"] is True
     assert set(attrs) == {
+        "ede_source",
         "logical_input",
         "active_source",
         "preferred_source",

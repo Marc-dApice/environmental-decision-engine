@@ -78,3 +78,23 @@ source and logical input limits. See [public contracts](PUBLIC_CONTRACTS.md) for
 - Actual entity existence, native metadata and subscriptions require isolated Home Assistant.
 - Registry signature storage, atomic revision activation and rollback belong to Milestone E.
 
+## Milestone C v1 assurance settings
+
+The optional `assurance` block defaults to 90 days of retention, 500,000 history rows, a
+300-second maximum monitoring gap, and a source degradation threshold of three consecutive
+telemetry request failures. Keys are `retention_days`, `max_records`, `maximum_gap_seconds`
+and `failure_threshold`. Accepted retention is 1–366 days, and capacity is 1–2,000,000 rows.
+These settings govern the store created by `Assurance.open`. An injected store can use its own
+retention implementation.
+
+`published_sources` and `published_inputs` default to empty and opt individual configured
+IDs into Health Monitor metrics. `publish_incidents` defaults to true for a non-empty
+configuration. The [synthetic standalone example](../examples/resolved-inputs.synthetic.json)
+shows both optional detail lists.
+
+Existing v1 documents load without modifying IDs or requiring a configuration migration.
+Generated suggestions now include `ede_sm_` for resolved inputs. Explicit names and IDs
+retain their meaning. No aliases are generated. Expanded C exports include the assurance
+block. Keep the original document for rollback to an older reader that rejects new fields.
+The SQLite history migration is independent of the configuration version.
+

@@ -2,11 +2,12 @@
 
 from collections import Counter
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from enum import StrEnum
 from math import isfinite
 
+from .assurance_settings import AssuranceSettings
 from .contracts import (
     ConflictPolicy,
     Criticality,
@@ -48,6 +49,7 @@ class EDEConfiguration:
     logical_inputs: tuple[LogicalInputContract, ...]
     source_mappings: tuple[SourceMapping, ...]
     rules: tuple[FrozenJsonObject, ...] = ()
+    assurance: AssuranceSettings = field(default_factory=AssuranceSettings)
 
     def to_dict(self) -> dict[str, object]:
         """Return a stable JSON-serializable representation."""
@@ -65,6 +67,15 @@ class EDEConfiguration:
             "logical_inputs": [_logical_input_to_dict(item) for item in self.logical_inputs],
             "source_mappings": [_source_mapping_to_dict(item) for item in self.source_mappings],
             "rules": [thaw_json(rule) for rule in self.rules],
+            "assurance": {
+                "retention_days": self.assurance.retention_days,
+                "max_records": self.assurance.max_records,
+                "maximum_gap_seconds": _seconds(self.assurance.maximum_gap),
+                "failure_threshold": self.assurance.failure_threshold,
+                "published_sources": sorted(self.assurance.published_sources),
+                "published_inputs": sorted(self.assurance.published_inputs),
+                "publish_incidents": self.assurance.publish_incidents,
+            },
         }
 
 
@@ -572,6 +583,38 @@ def _validate_replacement(current: EDEConfiguration, previous: EDEConfiguration)
             )
 
 
+def _assurance(value: object) -> AssuranceSettings:
+    path = "$.assurance"
+    item = _object(value, path)
+    _strict_keys(
+        item,
+        {
+            "retention_days",
+            "max_records",
+            "maximum_gap_seconds",
+            "failure_threshold",
+            "published_sources",
+            "published_inputs",
+            "publish_incidents",
+        },
+        path,
+    )
+    retention = _integer(item.get("retention_days", 90), f"{path}.retention_days")
+    capacity = _integer(item.get("max_records", 500_000), f"{path}.max_records")
+    threshold = _integer(item.get("failure_threshold", 3), f"{path}.failure_threshold")
+    if not 1 <= retention <= 366 or not 1 <= capacity <= 2_000_000 or threshold < 1:
+        raise ConfigurationError(path, "retention, capacity or failure threshold is out of range")
+    return AssuranceSettings(
+        retention,
+        capacity,
+        _duration(item.get("maximum_gap_seconds", 300), f"{path}.maximum_gap_seconds"),
+        threshold,
+        _string_set(item.get("published_sources", []), f"{path}.published_sources"),
+        _string_set(item.get("published_inputs", []), f"{path}.published_inputs"),
+        _boolean(item.get("publish_incidents", True), f"{path}.publish_incidents"),
+    )
+
+
 def load_configuration(
     value: object, *, previous: EDEConfiguration | None = None
 ) -> EDEConfiguration:
@@ -579,7 +622,15 @@ def load_configuration(
     root = _object(value, "$")
     _strict_keys(
         root,
-        {"schema_version", "revision", "domains", "logical_inputs", "source_mappings", "rules"},
+        {
+            "schema_version",
+            "revision",
+            "domains",
+            "logical_inputs",
+            "source_mappings",
+            "rules",
+            "assurance",
+        },
         "$",
     )
     schema_version = _integer(_required(root, "schema_version", "$"), "$.schema_version")
@@ -610,8 +661,21 @@ def load_configuration(
                 _list(root.get("source_mappings", []), "$.source_mappings")
             )
         ),
+        assurance=_assurance(root.get("assurance", {})),
     )
     _validate_semantics(configuration)
+    if configuration.assurance.published_inputs - {
+        item.identifier for item in configuration.logical_inputs
+    }:
+        raise ConfigurationError(
+            "$.assurance.published_inputs", "contains an unknown logical input"
+        )
+    if configuration.assurance.published_sources - {
+        item.physical_source_id for item in configuration.source_mappings
+    }:
+        raise ConfigurationError(
+            "$.assurance.published_sources", "contains an unknown physical source"
+        )
     if previous is not None:
         _validate_replacement(configuration, previous)
     return configuration

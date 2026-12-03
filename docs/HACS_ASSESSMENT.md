@@ -14,7 +14,7 @@ Current official integration repository requirements were reviewed at:
 - Required runtime foundation files are kept inside that directory.
 - Root `hacs.json`, README, manifest, strings, translations, and version metadata exist.
 - Manifest domain/name/codeowner/documentation/issue tracker/version fields are present.
-- Minimum Home Assistant baseline is explicit (`2026.11.3`).
+- The staged Home Assistant minimum is `2026.12.0`. The isolated secondary target is `2026.11.3`.
 - Portable core has no runtime third-party dependencies.
 - CI skeleton uses read-only permissions and pinned action commit SHAs.
 

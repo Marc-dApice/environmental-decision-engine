@@ -1,0 +1,9 @@
+EDE diagnostic 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+unit_mismatch affecting input_0123456789abcdef
+1 occurrence through 2026-12-03T00:00:01+00:00
+
+The synthetic primary reported a value with unit W for a logical input expecting °C.
+The selected fallback retained the logical input's availability. The affected rule
+identifier is included even though no rule evaluation took place.
+
+The companion JSON file shows the machine-readable evidence, alias format and null fields.

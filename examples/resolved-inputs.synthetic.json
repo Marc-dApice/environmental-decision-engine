@@ -1,6 +1,11 @@
 {
   "schema_version": 1,
   "revision": "synthetic-resolved-inputs-1",
+  "assurance": {
+    "retention_days": 90,
+    "published_sources": ["synthetic.station"],
+    "published_inputs": ["custom.outdoor.temperature"]
+  },
   "logical_inputs": [
     {
       "identifier": "custom.outdoor.temperature",

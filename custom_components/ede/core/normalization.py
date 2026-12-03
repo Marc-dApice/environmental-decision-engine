@@ -39,6 +39,9 @@ class ReportIssue(StrEnum):
     UNIT_MISMATCH = "unit_mismatch"
     UNEXPECTED_CATEGORY = "unexpected_category"
     OUT_OF_BOUNDS = "out_of_bounds"
+    MISSING_ATTRIBUTES = "missing_attributes"
+    INVALID_TRANSFORMATION = "invalid_transformation"
+    UNSUPPORTED_CONTRACT = "unsupported_contract"
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +58,7 @@ class SourceReport:
     quality: QualityClassification = QualityClassification.VALID
     confidence: float = 1.0
     cached: bool = False
+    boundary_issue: ReportIssue | None = None
 
     def __post_init__(self) -> None:
         require_aware(self.received_at, "received_at")
@@ -147,6 +151,12 @@ def normalize_report(
             ObservationStatus.UNAVAILABLE,
             QualityClassification.STALE,
             ReportIssue.CACHED,
+        )
+    elif report.boundary_issue is not None:
+        status, quality, issue = (
+            ObservationStatus.UNAVAILABLE,
+            QualityClassification.INVALID,
+            report.boundary_issue,
         )
     elif status is not ObservationStatus.AVAILABLE:
         quality = QualityClassification.MISSING

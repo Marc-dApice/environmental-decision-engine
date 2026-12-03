@@ -303,6 +303,25 @@ class SourceManager:
         self.advance(at)
         return self._resolved[logical_id, profile]
 
+    def report_evidence(self, mapping_id: str) -> tuple[Observation | None, ReportIssue | None]:
+        """Expose the last report and its validation issue for internal diagnostics."""
+        return self._reports.get(mapping_id), self._issues.get(mapping_id)
+
+    def invalidate(self, mapping_id: str, at: datetime) -> None:
+        """Make the source ineligible on independently supplied negative evidence."""
+        self.advance(at)
+        mapping = self._mappings[mapping_id]
+        report = SourceReport(None, mapping.source_unit, at, status=ObservationStatus.UNAVAILABLE)
+        observation, _ = normalize_report(report, mapping, self._inputs[mapping.logical_input_id])
+        self._reports[mapping_id] = observation
+        self._issues[mapping_id] = None
+        self._evaluate(at.astimezone(UTC))
+
+    def snapshots(self, at: datetime) -> tuple[ResolvedInput, ...]:
+        """Capture all profiles at one clock instant."""
+        self.advance(at)
+        return tuple(self._resolved.values())
+
     def next_expiry(self) -> datetime | None:
         """First instant a still-fresh report may change selection, recovery or conflict."""
         if self._clock is None:

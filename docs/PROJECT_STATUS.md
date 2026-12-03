@@ -1,124 +1,86 @@
 # Project status and continuation record
 
-Last updated: 2026-12-03 (Australia/Sydney)
+Last updated 2026-12-03 (Australia/Sydney).
 
-## Current increment
+## Milestone C handover
 
-Milestone B is locally verified on branch `codex/milestone-b-source-management` in:
+Milestone C is locally verified on `codex/milestone-c-system-assurance` in
+`<EDE workspace>`.
+The starting branch `codex/milestone-b-source-management` was clean at
+`f3c1172cfb41c6b21d8c6d8b197100f2b67d68f4`. Its Python 3.14.2 baseline reproduced
+108 tests and 93.81% branch-aware coverage. The earlier foundation commits are
+`af0408744276f84a01078b84c032b10c6745795d` and `69959b9559b716d92c889a65764c99714ec3703b`.
+Local commits use the established `Codex <codex@local.invalid>` convention.
 
-`<EDE workspace>`
+The canonical standards default branch `main` resolved live to
+`5faed7071591717ad4d2f2be0f66c9c3aeb7682b`. The entry point and `capabilities`,
+`integrations`, `entities`, `automation`, `frontend`, `security`, `quality-testing` and
+`distribution-release` references were read from that revision. Applied standards preserve
+entity and registry identity, keep the core portable, qualify evidence, redact diagnostics,
+validate consumer contracts independently, and defer runtime acceptance and release claims.
 
-The starting branch was `codex/milestone-a-foundation` at
-`69959b9559b716d92c889a65764c99714ec3703b`. The tree was clean. The original 55 tests and
-90.17% coverage reproduced under Python 3.14.2. There was no baseline divergence.
-The foundation implementation remains at `af0408744276f84a01078b84c032b10c6745795d`.
-The workspace has no configured Git author identity. The Milestone B commit uses the existing
-local convention `Codex <codex@local.invalid>`. Prior author identities remain as committed.
+Core **2026.12.0** is the primary target and **2026.11.3** is secondary. The frontend pins
+are 20261125.4 and 20261028.8. Both Core tags require Python 3.14.2 or newer. The owner
+supplied Supervisor 2026.11.0 and OS 18.5 as deployment context. The assessment used
+official release notes and tagged source only. See [comparison and Milestone E follow-up]
+(SUPPORTED_VERSIONS.md). Household deployment, provider access and release operations are
+outside this increment.
 
-The supplied workspace was an empty, already-initialised Git repository. The preferred alternate
-path `<local path removed>` did not exist, so development stayed
-in the supplied workspace instead of creating a disconnected duplicate.
+## Implemented contracts
 
-Development used synthetic data throughout. The canonical standards and Home Assistant source
-references were read remotely. Project commits and builds are local.
+- Portable Core contract 3 with component-owned descriptors, stable `ede_source` and
+  independent physical source provenance.
+- Additive configuration v1 assurance settings, preserved Source Manager unique IDs and
+  explicit name/ID overrides. Changed default creation suggestions use `ede_sm_`.
+- Reliability for Today, 30 and 90 days, with distinct delivery, request and coverage
+  evidence. Profile-specific physical and resolved availability, failover, restoration,
+  utilisation and redundancy history.
+- Synchronous SQLite history v2 with transactional migration, interruption boundaries,
+  restart recovery, capacity/age pruning and explicit recovery backup.
+- Persistent incident lifecycle, causal correlation and a local `ede_incident` v1 outbox.
+- Redacted text and JSON diagnostics v1, synthetic rule context and optional Health
+  Monitor and Incident Manager publication descriptors.
 
-## Canonical standards
+See [public contracts](PUBLIC_CONTRACTS.md), [assurance methodology](SYSTEM_ASSURANCE.md),
+[configuration](CONFIGURATION_SCHEMA.md) and [acceptance traceability](MILESTONES.md).
 
-Repository: `Marc-dApice/home-assistant-development-skill`
+## Validation
 
-- Default branch resolved live: `main`
-- Standards revision: `5faed7071591717ad4d2f2be0f66c9c3aeb7682b`
-- Previous reviewed revision comparison: unchanged
-- Entrypoint: `skills/home-assistant-development/SKILL.md`
-- Applied Milestone B routes from the same revision: `capabilities.md`, `integrations.md`,
-  `entities.md`, `automation.md`, `security.md`, `quality-testing.md`, and `frontend.md`
-
-Applied standards include core/adapter separation, stable registry identities, native enum
-semantics, explicit unavailable state, preservation of source evidence, constrained diagnostics,
-contract-driven tests and separate isolated HA/editor acceptance. Metadata was compared with
-Home Assistant Core 2026.11.3 source and official entity, energy, Recorder and registry guidance.
-
-## Implemented
-
-- Product/domain/version and repository/HACS skeleton without a licence or remote write.
-- Portable core version register and explicit Home Assistant import boundary.
-- Typed logical-input, source-mapping, numeric-bound, observation, quality, provenance,
-  missing-data, update-evidence, and source-selection contracts.
-- Explicit separation of available, unknown, and unavailable values; aware timestamps and
-  consumer-specific freshness.
-- Strict configuration v1 parser, immutable nested settings, JSON Schema, round-trip export,
-  semantic-verification gate, cross-reference checks, duplicate detection, and direct EDE
-  feedback rejection.
-- Domain extension protocol and deterministic registry.
-- Inert synthetic energy observation mapping; no rules and no device actions.
-- Architecture decisions, public-contract register, milestone register, threat model, version
-  baseline, HACS assessment, testing guide, install warning, and licence choices.
-- Read-only/pinned CI and Dependabot definitions.
-- Milestone B adds one portable source manager with distinct rule and publication profiles,
-  deterministic precedence, time-driven eligibility, failover, recovery, conflict policies and
-  shared-upstream eligibility. It validates source units, measurement boundaries, categorical
-  values, known cycles and compatible provider changes.
-- The read-only publication descriptor and state projection use the shared resolved result.
-  Core contract version 2 adds these types and stable selection codes. Config version 1 gains
-  optional measurement, source and publication fields with a documented compatibility path.
-- The standalone synthetic temperature example works with an empty decision configuration.
-  Registry identity, incompatible changes and cumulative statistics were tested as pure contracts.
-
-## Local validation evidence
-
-Environment:
-
-- Windows development host
-- Python `3.14.2`
-- target Home Assistant Core `2026.11.3` (selected baseline only; not installed in this increment)
-- Ruff `0.14.8`, mypy `1.18.2`, pytest `9.0.1`, pytest-cov `7.0.0`, coverage `7.18.0`,
-  build `1.3.0`, and jsonschema `4.26.0`
-
-Results:
+Windows Python 3.14.2. Ruff 0.14.8, mypy 1.18.2, pytest 9.0.3, pytest-cov 7.0.0,
+coverage 7.18.0, jsonschema 4.26.0, tzdata 2026.6 and build 1.3.0.
+Run the commands below from the repository root with the project venv Python.
 
 | Command | Result |
 | --- | --- |
-| `python -m pip install --disable-pip-version-check -e '.[dev]'` | Passed in the project venv |
-| `python -m ruff format --check .` | Passed, 25 Python files |
+| `python -m pip install --disable-pip-version-check 'pip==26.3'` | Passed |
+| `python -m pip install --disable-pip-version-check -e '.[dev]'` | Passed |
+| `python -m ruff format --check .` | Passed, 38 files |
 | `python -m ruff check .` | Passed |
-| `python -m mypy` | Passed, 24 source files |
-| `python -m pytest` | Passed, 108 tests and 93.81% branch-aware coverage over the integration package |
-| `python scripts/check_core_boundary.py` | Passed, 14 core files without HA imports |
+| `python -m mypy` | Passed, 37 source files |
+| `python scripts/check_core_boundary.py` | Passed, 22 portable core files |
+| `python -m pytest` | Passed, 149 tests at 94.43% branch-aware coverage. Includes configuration, notification and diagnostic schema validation |
 | `python -m pip check` | Passed |
 | `python -m build` | Passed, local Python sdist and wheel |
+| `python -m pip_audit --path .venv/Lib/site-packages --progress-spinner off` using audit venv version 2.10.1 | No known advisories after upgrading pip and pytest. Private EDE package skipped by the advisory database |
 | `git diff --cached --check` | Passed |
 
-The build outputs are ignored Python development artifacts. JSON Schema validation covers both
-synthetic examples and canonical exports. Home Assistant runtime, real registry lifecycle,
-automation editor, Recorder/statistics, browser accessibility, HACS, remote CI and physical
-behaviour remain unverified. No release archive was prepared.
+The first advisory check identified pip 25.3 and pytest 9.0.1. The development environment
+and bootstrap instructions now use pip 26.3 and pytest 9.0.3. The milestone includes a
+staged credential-pattern check and diagnostics redaction canaries. Python artifacts are
+local development builds. Native registration, a rendered picker, notify delivery, Recorder,
+database sizing under sustained HA load and Marketplace acceptance remain unverified.
 
-## Repository and collision checks
+## Next development
 
-- Connected GitHub read for `Marc-dApice/environmental-decision-engine`: 404/not resolvable. This
-  means it was not accessible through the connected scope; it is not proof that no inaccessible
-  private repository exists.
-- Home Assistant Core tag `2026.11.3` had no `homeassistant/components/ede` path.
-- Authenticated public GitHub code search returned zero exact `ede` integration manifests.
-- The planned repository was absent from the current HACS default integration list.
-- No remote repository was created, and no push/release/visibility operation occurred.
+Milestone D should build declarative rule evaluation on the immutable `ResolvedInput`
+contract. Carry the selected eligibility profile, reason codes and constraints into each
+decision. Route failed and skipped evaluations through `RuleDiagnostic` with every affected
+logical dependency. Generate Rule Manager descriptors with `Component.RULE_MANAGER`.
+Keep simulation deterministic and execution shadow-only.
 
-## Unimplemented requirements
-
-Milestones C–G remain. In particular: reliability persistence,
-incidents/notifications, detailed diagnostics, typed rules/constraints/arbitration, overrides, energy
-decisions, simulation/replay, Home Assistant config entries/flows/entities/events/storage,
-dashboard/editor, brand assets, isolated HA acceptance, release ZIP/checksum, upgrade/rollback,
-security scans, licence selection, and owner-approved remote operations.
-
-## Recommended next increment
-
-Milestone C can consume the source manager's per-source evidence and resolved transitions.
-Implement evidence-labelled reliability windows, bounded persistence, incident correlation and
-redacted diagnostic export. Use synthetic clock fixtures for missed and unchanged reports,
-recovery streaks, gaps, and shared upstream outages. Preserve the portable package boundary.
-Continue with isolated entity wiring in E, configuration UI in F, and consumer acceptance in G.
-
-Do not begin Home Assistant installation, household discovery, physical execution, licence
-application, public visibility, or remote push without the applicable later gate.
+The canonical references already distinguish source contracts and verification layers.
+The synthetic backoff, outage and unchanged-report tests provide a candidate addition
+to `integrations.md` or `quality-testing.md` explaining why observation slots, upstream
+request attempts and monitored coverage need separate denominators. The canonical tree
+was reviewed read-only.
 
