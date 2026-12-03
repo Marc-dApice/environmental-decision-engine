@@ -40,15 +40,21 @@ namespaces = true
   "strings.json",
   "translations/*.json",
   "schemas/*.json",
+  "frontend/*.js",
+  "brand/*.png",
 ]
 
 [tool.pytest.ini_options]
-addopts = "--strict-config --strict-markers --cov=custom_components.ede --cov-branch --cov-report=term-missing"
+addopts = "--strict-config --strict-markers --cov --cov-branch --cov-report=term-missing"
 testpaths = ["tests"]
 
 [tool.coverage.run]
 branch = true
-source = ["custom_components.ede"]
+source = [
+  "custom_components.ede.core",
+  "custom_components.ede.publication",
+  "custom_components.ede.assurance_publication",
+]
 
 [tool.coverage.report]
 fail_under = 90

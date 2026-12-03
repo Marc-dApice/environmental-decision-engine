@@ -27,5 +27,7 @@ Assistant compatibility is documented separately.
 
 ## [0.1.0-alpha.1] - Unreleased
 
-Reserved for the first owner-approved, isolated-Home-Assistant-validated release artifact.
+The local candidate adds native observation-only sensors, a config flow and status panel,
+a serial SQLite worker, staged v1 settings, local incident events, diagnostics and isolated
+fault trials. GitHub publication and actual managed installation remain separate.
 

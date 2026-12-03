@@ -216,6 +216,9 @@ class SourceMapping:
     upstream_dependency_id: str | None = None
     categorical_mapping: tuple[tuple[str, str], ...] = ()
     depends_on_entities: frozenset[str] = field(default_factory=frozenset)
+    entity_attribute: str | None = None
+    timestamp_attribute: str | None = None
+    registry_id: str | None = None
 
     def __post_init__(self) -> None:
         validate_dotted_identifier(self.identifier, field="source mapping identifier")

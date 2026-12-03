@@ -4,11 +4,11 @@
 
 | Component | Baseline | Evidence status |
 | --- | --- | --- |
-| Home Assistant Core | **2026.12.0** primary, **2026.11.3** secondary | Tagged source reviewed, isolated runtime acceptance scheduled for E–G |
+| Home Assistant Core | **2026.12.0** primary, **2026.11.3** secondary | Core 2026.12.0 isolated D0 package fixture. Secondary tagged source reviewed |
 | Python | Minimum **3.14.2** in both tagged `pyproject.toml` files, upstream development pin **3.14.10** | Portable suite ran on Windows Python 3.14.2 |
-| Frontend | **20261125.4** for 2026.12.0, **20261028.8** for 2026.11.3 | Manifest pins verified, picker source reviewed for 20261125.4, rendered checks deferred |
+| Frontend | **20261125.4** for 2026.12.0, **20261028.8** for 2026.11.3 | Manifest pins verified and D0 panel rendered against the primary version |
 | Supervisor / HA OS | **2026.11.0 / 18.5** | Household deployment context supplied by the owner. Neither is a dependency |
-| HACS / Marketplace | Staged `hacs.json` minimum **2026.12.0** | Secondary target is for isolated testing. Package installation and listing validation are pending |
+| HACS / Marketplace | `hacs.json` minimum **2026.12.0** | Local ZIP check. Managed download and listing validation are pending |
 
 Reviewed tags were `7574142344f54a1d052918c7ecb7c5172f2a7dcb` and
 `92da9f154079459b9e547126f9bd9fce726de16a`, respectively. Frontend source for the primary
@@ -35,6 +35,8 @@ stage. The new names and assurance metadata have static and synthetic verificati
 
 Authoritative references reviewed:
 
+- <https://contributors.home-assistant.io/marketplace/reference/repository-structure/>
+- <https://contributors.home-assistant.io/marketplace/guides/releases/>
 - <https://www.home-assistant.io/blog/2026/12/02/release-202612/>
 - <https://www.home-assistant.io/changelogs/core-2026.12>
 - <https://github.com/home-assistant/core/tree/2026.12.0>

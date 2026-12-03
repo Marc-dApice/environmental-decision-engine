@@ -11,7 +11,8 @@ Run from the repository root in the Python 3.14.2 environment:
 ```powershell
 .\.venv\Scripts\python.exe -m ruff format --check .
 .\.venv\Scripts\python.exe -m ruff check .
-.\.venv\Scripts\python.exe -m mypy
+# Run using the isolated interpreter with HA and mypy installed.
+python -m mypy --follow-imports=silent
 .\.venv\Scripts\python.exe -m pytest
 .\.venv\Scripts\python.exe scripts\check_core_boundary.py
 .\.venv\Scripts\python.exe -m build
@@ -25,7 +26,7 @@ gating, direct EDE feedback rejection, duplicate references, round-trip export, 
 manifest baseline, and portable-core dependency direction.
 
 Milestone B adds synthetic-clock source and publication scenarios. Pytest measures branch-aware
-coverage over the integration Python package, including the pure descriptor module. The
+coverage over the portable core and pure descriptor modules. The
 JSON Schema dev dependency compares both examples and their canonical exports with Draft 2020-12.
 See [Milestone B traceability](MILESTONES.md#milestone-b--source-management-and-resolved-input-entities).
 
@@ -36,15 +37,17 @@ by requirement. The local security checks include a dependency audit, credential
 and verification that redaction canaries never reach exported diagnostics or their stored records.
 The Windows test environment uses `tzdata` for portable IANA timezone fixtures.
 
-## Deferred evidence layers
+## Isolated D0 acceptance
 
-- Future schema/storage migrations.
-- Home Assistant binding for reliability history, storage lifecycle and notifications.
-- Incident, diagnostic, decision, energy, override, and simulation tests.
-- Isolated Home Assistant setup/config-flow/reload/unload/entity/storage tests.
-- Native entity registration and actual automation-editor enum options.
-- Recorder write behaviour, statistics eligibility and Energy dashboard selection.
-- Responsive/accessibility browser tests.
-- HACS/Marketplace validation and exact ZIP installation/upgrade/rollback.
-- Dependency audit, secret scan, and observed remote CI.
+In a separate Python 3.14.2+ environment install `homeassistant==2026.12.0`,
+`home-assistant-frontend==20261125.4` and `playwright==1.65.3`. Install Chromium with
+`python -m playwright install chromium`. Build with `python scripts/build_release.py`;
+run `python scripts/accept_ha.py dist/d0/ede.zip --browser`. The harness extracts the actual
+distribution into a fresh Core configuration directory. It enables the required Core
+components, uses synthetic state and accounts, and denies non-loopback requests. Python
+screens lifecycle and state evidence; Chromium verifies rendered panel behaviour.
+
+Exact-device, full automation editor and Recorder/statistics acceptance, remote CI,
+Marketplace installation, upgrade and rollback have separate gates. See [D0 handover]
+(D0_HANDOVER.md) for the observed evidence and remaining cases.
 

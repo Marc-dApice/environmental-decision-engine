@@ -53,6 +53,19 @@ closes coverage, and restart waits for fresh evidence. Entity ownership and name
 central contracts. See [ADR 0005](architecture/decisions/0005-assurance-and-component-ownership.md)
 and [system assurance](SYSTEM_ASSURANCE.md).
 
+## D0 monitoring assembly
+
+Per-entry keyed state-change and unchanged-report subscriptions feed one bounded queue. The
+entry's single serial worker owns SQLite, feeds the portable assurance clock and projects state
+for the native sensor platforms. Entity updates compare value and compact provenance before
+writing. Exact expiry deadlines and a periodic coverage tick share the same worker. Reload
+removes subscriptions and entities before opening a new worker with the same config entry ID.
+Cached state reads are used for mapping preview. Fresh observation handling requires a state
+event; marked restore states are skipped.
+
+See [ADR 0006](architecture/decisions/0006-native-monitoring.md) for the storage, simulation
+and administration boundaries.
+
 For Home Assistant wiring, validate the imported configuration and publication plan together
 before committing a revision. Subscribe only to mapped source entities. A verified
 `state_reported` event can carry unchanged evidence, subject to source semantics and a

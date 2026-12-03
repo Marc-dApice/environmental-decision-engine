@@ -28,8 +28,41 @@ def test_manifest_and_hacs_baselines_are_consistent() -> None:
     assert manifest["domain"] == "ede"
     assert manifest["version"] == "0.1.0-alpha.1"
     assert manifest["requirements"] == []
-    assert manifest["config_flow"] is False
+    assert manifest["config_flow"] is True
     assert hacs["homeassistant"] == "2026.12.0"
+    assert hacs["zip_release"] is True
+    assert hacs["filename"] == "ede.zip"
+
+
+def test_native_assets_and_translations_are_packaged() -> None:
+    integration = ROOT / "custom_components/ede"
+    assert (integration / "brand/icon.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    assert (integration / "frontend/ede-panel.js").is_file()
+    strings = json.loads((integration / "strings.json").read_text(encoding="utf-8"))
+    translation = json.loads((integration / "translations/en.json").read_text(encoding="utf-8"))
+    assert translation == strings
+
+
+def test_v1_accepts_optional_registry_and_attribute_bindings() -> None:
+    schema = json.loads(
+        (ROOT / "custom_components/ede/schemas/config-v1.schema.json").read_text(encoding="utf-8")
+    )
+    original = json.loads(
+        (ROOT / "examples/resolved-inputs.synthetic.json").read_text(encoding="utf-8")
+    )
+    original["source_mappings"][0].update(
+        entity_attribute="value",
+        timestamp_attribute="provider_time",
+        registry_id="synthetic-source",
+    )
+    configuration = load_configuration(original)
+    mapping = configuration.source_mappings[0]
+    assert (mapping.entity_attribute, mapping.timestamp_attribute, mapping.registry_id) == (
+        "value",
+        "provider_time",
+        "synthetic-source",
+    )
+    Draft202012Validator(schema).validate(configuration.to_dict())
 
 
 def test_v1_json_schema_accepts_both_examples_and_canonical_exports() -> None:

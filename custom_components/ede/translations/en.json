@@ -1,4 +1,57 @@
 {
-  "title": "Environmental Decision Engine"
+  "title": "Environmental Decision Engine",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Set up EDE monitoring",
+        "description": "Create an observation-only monitoring instance. Add sources in Configure or open EDE in the sidebar.",
+        "data": {"name": "Instance name"}
+      },
+      "reconfigure": {
+        "title": "Reconfigure EDE",
+        "data": {"name": "Instance name"}
+      }
+    },
+    "error": {"invalid_name": "Enter an instance name."},
+    "abort": {"reconfigure_successful": "EDE was reconfigured."}
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "EDE settings",
+        "menu_options": {"mapping": "Add a source mapping", "notifications": "Incident notifications"}
+      },
+      "mapping": {
+        "title": "Add a source mapping",
+        "description": "Use a new logical input ID to create an input or an existing ID to add redundancy. Match its type, scope and units. Lower priority numbers are preferred.",
+        "data": {
+          "logical_input": "Logical input ID (lowercase, e.g. outdoor_temperature)",
+          "display_name": "New input display name",
+          "entity": "Source entity",
+          "entity_attribute": "State attribute (blank uses the state)",
+          "timestamp_attribute": "Provider timestamp attribute (optional)",
+          "data_type": "Value type",
+          "source_unit": "Source unit",
+          "unit": "New input canonical unit",
+          "allowed_values": "New categorical input values, comma separated",
+          "measurement_scope": "Measurement scope",
+          "priority": "Source priority",
+          "freshness": "Maximum age in seconds",
+          "cadence": "Expected delivery interval in seconds (optional)",
+          "recovery": "Distinct observations required on recovery",
+          "verified": "I verified the source measures the configured input and scope"
+        }
+      },
+      "notifications": {
+        "title": "Incident notifications",
+        "description": "EDE always emits local incident events. Enable persistent notifications to also display them in this Home Assistant instance.",
+        "data": {
+          "local_notifications": "Create Home Assistant persistent notifications",
+          "minimum_severity": "Minimum severity for persistent notifications"
+        }
+      }
+    },
+    "error": {"invalid_mapping": "{error}"}
+  }
 }
 

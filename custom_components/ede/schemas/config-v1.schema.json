@@ -202,6 +202,9 @@
           "type": "object",
           "additionalProperties": { "type": "string", "minLength": 1 }
         },
+        "entity_attribute": { "type": ["string", "null"], "minLength": 1 },
+        "timestamp_attribute": { "type": ["string", "null"], "minLength": 1 },
+        "registry_id": { "type": ["string", "null"], "minLength": 1 },
         "depends_on_entities": {
           "type": "array",
           "items": { "$ref": "#/$defs/entityId" },

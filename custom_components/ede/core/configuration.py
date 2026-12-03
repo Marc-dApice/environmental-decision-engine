@@ -391,6 +391,9 @@ def _parse_source_mapping(value: object, path: str) -> SourceMapping:
         "upstream_dependency_id",
         "categorical_mapping",
         "depends_on_entities",
+        "entity_attribute",
+        "timestamp_attribute",
+        "registry_id",
     }
     _strict_keys(item, allowed, path)
     categories = _object(item.get("categorical_mapping", {}), f"{path}.categorical_mapping")
@@ -447,6 +450,13 @@ def _parse_source_mapping(value: object, path: str) -> SourceMapping:
             depends_on_entities=_string_set(
                 item.get("depends_on_entities", []), f"{path}.depends_on_entities"
             ),
+            entity_attribute=_optional_string(
+                item.get("entity_attribute"), f"{path}.entity_attribute"
+            ),
+            timestamp_attribute=_optional_string(
+                item.get("timestamp_attribute"), f"{path}.timestamp_attribute"
+            ),
+            registry_id=_optional_string(item.get("registry_id"), f"{path}.registry_id"),
         )
     except ContractError as err:
         raise ConfigurationError(path, str(err)) from err
@@ -767,4 +777,7 @@ def _source_mapping_to_dict(value: SourceMapping) -> dict[str, object]:
         "upstream_dependency_id": value.upstream_dependency_id,
         "categorical_mapping": dict(value.categorical_mapping),
         "depends_on_entities": sorted(value.depends_on_entities),
+        "entity_attribute": value.entity_attribute,
+        "timestamp_attribute": value.timestamp_attribute,
+        "registry_id": value.registry_id,
     }

@@ -7,17 +7,14 @@ thermal comfort, occupancy, weather, air quality, water, and other household sys
 
 ## Current status
 
-This repository has reached **pre-alpha Milestone C**. The portable source manager selects
-eligible sources, fails over on expiry or failure, and restores preferred sources after fresh
-evidence. Configuration and publication planning are available for synthetic testing.
+Milestone D0 brings the portable source manager and system assurance into Home Assistant.
+The local alpha candidate installs empty and offers native read-only sensors, source mappings,
+reliability history, incidents, redacted diagnostics and isolated fault simulation.
 
-**Resolved Input Entities** will give dashboards, scripts and automations one read-only native
-entity per logical input, with a stable identity across provider changes. An input can use this
-capability without decision rules or an active decision domain. Milestone B implements the
-source manager and entity descriptors. The Health Monitor and Incident Manager add reliability,
-redundancy history, local incident events and redacted diagnostics. Component prefixes and
-`ede_source` distinguish observed inputs, future decisions and assurance metrics. Home Assistant entity registration is scheduled for
-Milestone E. See the [standalone temperature example](examples/resolved-inputs.synthetic.json).
+**Resolved Input Entities** publish one entity per enabled logical input. The Health
+Monitor and Incident Manager measure reliability and redundancy and publish local
+`ede_incident` events. Namespaces and the `ede_source` attribute identify the owner of each
+entity. See the [standalone temperature example](examples/resolved-inputs.synthetic.json).
 
 EDE is observation-only during the initial release programme:
 
@@ -25,6 +22,9 @@ EDE is observation-only during the initial release programme:
 - no household entity IDs, credentials, or private network data are included;
 - synthetic examples are inert and cannot control devices;
 - no production Home Assistant access is required for development or tests.
+
+External Home Assistant automations can independently act on EDE states. Use observation-only
+dashboards and test consumers during the household pilot.
 
 See [project status](docs/PROJECT_STATUS.md), [system assurance](docs/SYSTEM_ASSURANCE.md),
 [architecture](docs/ARCHITECTURE.md), and [supported versions](docs/SUPPORTED_VERSIONS.md).
@@ -41,16 +41,18 @@ py -V:Astral/CPython3.14.2 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 .\.venv\Scripts\python.exe -m pytest
 .\.venv\Scripts\python.exe -m ruff check .
-.\.venv\Scripts\python.exe -m mypy
+# In an isolated environment containing Home Assistant Core and the dev tools
+python -m mypy --follow-imports=silent
 ```
 
-The portable engine lives under `custom_components/ede/core/` and must never import
-Home Assistant. The native adapter will live beside it under `custom_components/ede/`.
+The dependency-free portable engine lives under `custom_components/ede/core/`. The native
+adapter, schemas, translations and frontend live beside it within the installed integration.
 
 ## Distribution and licensing
 
-The planned repository is `Marc-dApice/environmental-decision-engine`, initially private.
-No remote repository has been created or written by this foundation increment. No public
-software licence has been selected; redistribution is not authorised until the owner chooses
-a licence. See [licence options](docs/LICENSE_OPTIONS.md).
+The proposed destination is `Marc-dApice/environmental-decision-engine`. Managed installations
+on Core 2026.12 use Home Assistant's built-in Marketplace. See [installation](INSTALLATION.md),
+[rollback](ROLLBACK.md), [release notes](RELEASE_NOTES.md) and
+[licence options](docs/LICENSE_OPTIONS.md). GitHub publication, managed download and household
+installation each have separate gates.
 

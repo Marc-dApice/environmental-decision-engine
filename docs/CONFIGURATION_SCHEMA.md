@@ -12,8 +12,8 @@ validation. The adapter validates Home Assistant metadata before publication act
 3. Freeze nested settings to prevent post-validation mutation.
 4. Validate duplicate IDs, domain/input references, source data types, semantic-verification
    gates, and EDE output feedback loops.
-5. Return an immutable candidate snapshot. Milestone E persistence will atomically activate and
-   retain revisions only after preview acceptance.
+5. Return an immutable candidate snapshot. D0 previews schema, source bindings and publication
+   metadata before activation. The HA config entry holds the active and previous revisions.
 
 The loader performs no I/O. The [power example](../examples/configuration.synthetic.json)
 demonstrates a single source, and the [temperature example](../examples/resolved-inputs.synthetic.json)
@@ -56,6 +56,12 @@ The runtime had no source conversion or native entities in Milestone A.
 - `depends_on_entities` describes known entity dependencies. The adapter also checks registry
   aliases and known external edges. `upstream_dependency_id` identifies a shared data dependency
   for correlation and independence filtering. It does not describe control authority.
+- `entity_attribute` reads one explicit HA state attribute using the configured source unit.
+  `timestamp_attribute` selects an explicit timezone-aware ISO provider timestamp. Malformed
+  or missing selected fields create a boundary diagnostic.
+- Optional `registry_id` binds a source to its stable HA registry entry. Omitted fields retain
+  v1 state and entity-ID behaviour. A private backup containing registry IDs belongs to the
+  originating registry unless the configurator explicitly replaces the binding.
 - Pass the active configuration as `previous=` to `load_configuration` when previewing a
   replacement. Published input registries also retain a signature across opt-out and removal.
 

@@ -81,13 +81,27 @@ class Assurance:
         self._sample(self._clock)
 
     @classmethod
-    def open(cls, configuration: EDEConfiguration, path: Path | str, at: datetime) -> Assurance:
+    def open(
+        cls,
+        configuration: EDEConfiguration,
+        path: Path | str,
+        at: datetime,
+        *,
+        identities: Mapping[str, SourceIdentity] | None = None,
+        notification_policy: NotificationPolicy = DEFAULT_NOTIFICATION_POLICY,
+    ) -> Assurance:
         options = configuration.assurance
         store = SQLiteHistory(
             path, retention=timedelta(days=options.retention_days), max_records=options.max_records
         )
         try:
-            result = cls(configuration, store, at)
+            result = cls(
+                configuration,
+                store,
+                at,
+                identities=identities,
+                notification_policy=notification_policy,
+            )
             result._owns_store = True
             return result
         except Exception:

@@ -2,6 +2,19 @@
 
 Last updated 2026-12-03 (Australia/Sydney).
 
+## Milestone D0 monitoring pilot
+
+Development continues on `codex/milestone-d0-monitoring-pilot` from clean Milestone C
+`6fbc3076bc49bc1b5093fd3dee14f0bd4adc8209`. The baseline reproduced 149 tests and 94.43%
+portable branch coverage. The canonical default `main` resolved to
+`5faed7071591717ad4d2f2be0f66c9c3aeb7682b`. The capabilities, integrations, entities,
+automation, frontend, security, quality-testing and distribution-release references were read
+at that revision. PR #2 was open, so the user's explicit managed-installation requirements apply.
+
+See the [D0 handover](D0_HANDOVER.md), [milestone gates](MILESTONES.md), [installation](../INSTALLATION.md)
+and [owner pilot plan](../PILOT_TEST_PLAN.md). GitHub publication, managed download acceptance
+and household deployment require separate evidence.
+
 ## Milestone C handover
 
 Milestone C is locally verified on `codex/milestone-c-system-assurance` in

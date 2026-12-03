@@ -1,5 +1,12 @@
 # Public contracts register
 
+## D0 native contracts
+
+The local `ede_incident` bus event carries the existing v1 payload. The `ede/panel` command
+requires an administrator and a loaded entry. Activation requires a matching configuration
+preview. Private configuration v1 exports and redacted diagnostic v1 exports are separate.
+Fault trials report their events in the trial interface.
+
 This is the initial register, not a frozen release inventory. Contract changes before the first
 validated alpha must still be explicit and recorded. Once distributed, changes follow semantic
 versioning, migration, and deprecation rules.

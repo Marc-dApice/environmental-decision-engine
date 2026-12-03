@@ -414,17 +414,29 @@ class IncidentManager:
     def deliver(self, sink: NotificationSink) -> int:
         """Deliver queued events. Failed transport leaves the event queued for retry."""
         count = 0
-        for row in self.store.read("notification"):
-            sink.publish(
+        for scope, event in self.pending():
+            sink.publish(event)
+            self.confirm_delivery(scope, event.event_id)
+            count += 1
+        return count
+
+    def pending(self, *, limit: int | None = None) -> tuple[tuple[str, NotificationEvent], ...]:
+        """Read pending events without acknowledging host delivery."""
+        return tuple(
+            (
+                row.scope,
                 NotificationEvent(
                     row.key,
                     cast(dict[str, object], row.data["payload"]),
                     tuple(cast(list[str], row.data["destinations"])),
-                )
+                ),
             )
-            self.store.delete(row.kind, row.scope, row.key)
-            count += 1
-        return count
+            for row in self.store.read("notification", limit=limit)
+        )
+
+    def confirm_delivery(self, scope: str, event_id: str) -> None:
+        """Remove an event after its sink accepts it."""
+        self.store.delete("notification", scope, event_id)
 
 
 def _safe_code(code: str | None) -> str | None:

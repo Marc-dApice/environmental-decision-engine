@@ -41,14 +41,13 @@ Status: **locally verified** using synthetic inputs and metadata descriptors.
 | Counter replacement, failover, reset and boundary compatibility | Metadata guards and synthetic level scenarios |
 | Portable core boundary | AST import check and all foundation regressions |
 
-Live entity registration, registry renames and scheduled expiry are Milestone E acceptance.
-Publication controls, preview and copy-entity-ID are Milestone F acceptance. Dashboard,
-automation editor, Recorder, statistics and Energy dashboard evidence are Milestone G acceptance.
+The monitoring subset of native publication, expiry, configuration and consumer verification
+is now tracked under D0. Remaining consumer and decision-output acceptance stays in E–G.
 
 ## Milestone C — System assurance
 
 Status: **locally verified** with deterministic clocks, synthetic observations and portable
-SQLite. Home Assistant acceptance remains in E–G.
+SQLite. D0 brings forward native monitoring acceptance.
 
 | Requirement | Test evidence |
 | --- | --- |
@@ -63,7 +62,21 @@ SQLite. Home Assistant acceptance remains in E–G.
 | Config v1, notification and diagnostic schema conformance | `test_repository_contracts.py`, `test_diagnostic.py` |
 | Static comparison of HA releases | [Compatibility review](SUPPORTED_VERSIONS.md) |
 
-## Milestone D — Decision engine
+## Milestone D0 — Installable HACS monitoring pilot
+
+Status: **in progress**. Target `v0.1.0-alpha.1`.
+
+Local implementation, exact-package isolated Home Assistant acceptance, approved GitHub
+prerelease publication and actual managed installation each require separate evidence. On
+Core 2026.12.0 the built-in Marketplace is the HACS-managed installation interface.
+
+## Milestone P1 — Household monitoring and source failover trials
+
+Status: **not started**. Owner-operated setup, observation-only dashboard, simulated failures,
+restart and upgrade continuity. Actual source outages require separate approval for the
+specified source, duration and restoration procedure.
+
+## Milestone D — Rule Manager and decision engine
 
 Status: **not started**
 
@@ -71,7 +84,7 @@ Planned acceptance: safe typed rules, constraints, priorities, arbitration, over
 domain, expected incremental demand, attribution protection, immutable explanations, expiry,
 simulation, and replay.
 
-## Milestone E — Home Assistant integration
+## Milestone E — Remaining Home Assistant integration
 
 Status: **not started**
 
@@ -84,7 +97,7 @@ actual Home Assistant state machine.
 Run the SQLite worker and storage lifecycle outside the HA event loop, wire expiry and heartbeat
 coverage, publish the local `ede_incident` event, and test notification only with an isolated sink.
 
-## Milestone F — User interface
+## Milestone F — Remaining configuration and status interfaces
 
 Status: **not started**
 
@@ -104,4 +117,13 @@ owner-selected OSI licence, and owner approval before private remote push or rel
 Test isolated dashboards, automation editor options and triggers (including equal-value source
 switches), Recorder write behaviour, long-term statistics and Energy selectors. Test mixed
 baselines, replaced sources and resettable/session counters through Recorder.
+
+## Milestone P2 — Household decision shadow-mode trials
+
+Status: **not started**. Validate recommendations against owner observations with external
+consumers configured for shadow mode.
+
+## Future — Interoperability and physical execution
+
+EVChargo Connect interoperability and any physical execution require separate owner authority.
 

@@ -59,6 +59,7 @@ class HistoryStore(Protocol):
         *,
         since: int | None = None,
         until: int | None = None,
+        limit: int | None = None,
     ) -> tuple[HistoryRecord, ...]: ...
 
     def prune(self, at: datetime) -> None: ...
@@ -163,6 +164,7 @@ class SQLiteHistory:
         since: int | None = None,
         until: int | None = None,
         _key: str | None = None,
+        limit: int | None = None,
     ) -> tuple[HistoryRecord, ...]:
         filters = ["kind=?"]
         args: list[str | int] = [kind]
@@ -179,10 +181,13 @@ class SQLiteHistory:
             filters.append("start<=?")
             args.append(until)
         condition = " AND ".join(filters)
+        limit_clause = " LIMIT ?" if limit is not None else ""
+        if limit is not None:
+            args.append(limit)
         try:
             rows = self._db.execute(
                 f"SELECT kind, scope, key, start, end, data FROM history WHERE {condition} "
-                "ORDER BY start, key",
+                f"ORDER BY start, key{limit_clause}",
                 args,
             )
             results = []
