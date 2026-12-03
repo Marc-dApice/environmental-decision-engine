@@ -8,6 +8,7 @@ import socket
 import sys
 import tempfile
 import zipfile
+from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -501,8 +502,11 @@ async def render(url: str, port: int, token: str, entry_id: str, user_id: str) -
 
 async def main(archive: Path, browser: bool) -> None:
     print(f"Home Assistant Core {__version__}", flush=True)
-    with tempfile.TemporaryDirectory(prefix="ede-accept-") as temp:
+    with tempfile.TemporaryDirectory(prefix="ede-accept-") as temp, ExitStack() as cleanup:
         config = Path(temp)
+        # Keep the fixture namespace visible when Core restores its temporary import path.
+        sys.path.insert(0, str(config))
+        cleanup.callback(sys.path.remove, str(config))
         with zipfile.ZipFile(archive) as package:
             members = package.namelist()
             if "manifest.json" in members and all(
