@@ -11,12 +11,13 @@ Keep the config entry identity with its database and registry to preserve user n
 storage reports corruption, retain the original file and restore from a known good backup.
 EDE surfaces the storage error instead of silently starting a replacement database.
 
-1. In Marketplace, open EDE and use version selection or re-download to select a compatible
-   version. Restart Core.
-2. If no compatible version is available or storage changed incompatibly, stop Core and
-   restore the pre-upgrade backup together with its corresponding runtime.
+1. If an update needs to be rolled back, restore the complete pre-upgrade Home Assistant
+   backup, including the matching EDE runtime and storage. Follow the
+   [Marketplace rollback guidance](https://www.home-assistant.io/integrations/marketplace/#installing-another-version).
+2. For manual recovery, stop Core and restore the backup together with its corresponding
+   runtime. Start Core after restoring the matching data and registry.
 3. Verify configured inputs, entity IDs, recent history, incidents and genuine new reports.
 
-Version rollback alone leaves database and configuration versions in place. The first
-published alpha cannot exercise a previous Marketplace version until another release exists.
+Marketplace's **Install another version** is for selecting an available version during
+installation. The first published alpha will provide a single release for that workflow.
 The panel can independently preview and restore the previous mapping revision.

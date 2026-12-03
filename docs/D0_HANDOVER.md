@@ -72,19 +72,15 @@ open.
 
 ## Publication gates
 
-Git transport and the GitHub API returned repository not found for
-`Marc-dApice/environmental-decision-engine` with the current credentials. Existence behind
-other private permissions remains unverified. This checkout has no remote. There were no
-accessible issues, release assets or workflow logs to review.
+Stage 2 uses the private `Marc-dApice/environmental-decision-engine` repository. Only the
+reviewed release branch is in scope for private staging. Earlier commits retain their authors
+and ancestry. See [licensing and third-party material](LICENSE_OPTIONS.md).
 
-Share only the approved branch and tag refs. Workspace capture refs are local. The project
-contains owner attribution and the GitHub handle. MIT is the recommendation if permissive
-reuse is desired. No licence has been selected. See [licence options](LICENSE_OPTIONS.md).
-
-After outstanding local gates, obtain approval for the exact repository, public visibility
-during retrieval, licence and push SHA. Review remote CI before prerelease publication.
-Public downloads and forks can outlast a visibility change. Marketplace cannot retrieve
-new artifacts while the repository is private. See the [owner pilot plan](../PILOT_TEST_PLAN.md).
+The current tree redacts a workstation path that remains in the history of
+`docs/PROJECT_STATUS.md`. Keep the repository private while the owner decides whether to
+approve disclosure of that specific path or authorise a clean public history. Review remote
+CI before prerelease approval. Marketplace cannot retrieve private repositories. See the
+[owner pilot plan](../PILOT_TEST_PLAN.md).
 
 The isolated and portable checks support a reusable standards example that separates
 observation-delivery opportunities, telemetry requests and monitored coverage. The current

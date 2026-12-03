@@ -9,6 +9,8 @@ description = "Local-first environmental observations and deterministic decision
 readme = "README.md"
 requires-python = ">=3.14.2"
 authors = [{ name = "Marc d'Apice" }]
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 classifiers = [
   "Development Status :: 2 - Pre-Alpha",
   "Programming Language :: Python :: 3",
@@ -16,8 +18,6 @@ classifiers = [
   "Typing :: Typed",
 ]
 dependencies = []
-
-# No project license is declared: owner approval is an explicit release gate.
 
 [project.optional-dependencies]
 dev = [

@@ -50,9 +50,9 @@ adapter, schemas, translations and frontend live beside it within the installed 
 
 ## Distribution and licensing
 
-The proposed destination is `Marc-dApice/environmental-decision-engine`. Managed installations
+The GitHub repository is `Marc-dApice/environmental-decision-engine`. Managed installations
 on Core 2026.12 use Home Assistant's built-in Marketplace. See [installation](INSTALLATION.md),
 [rollback](ROLLBACK.md), [release notes](RELEASE_NOTES.md) and
-[licence options](docs/LICENSE_OPTIONS.md). GitHub publication, managed download and household
+[Apache-2.0 licensing](docs/LICENSE_OPTIONS.md). GitHub publication, managed download and household
 installation each have separate gates.
 

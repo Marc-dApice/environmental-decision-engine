@@ -65,6 +65,9 @@ def build(revision: str, output: Path) -> None:
     if not hacs.get("zip_release") or hacs.get("filename") != "ede.zip":
         raise ValueError("hacs.json must name the built integration ZIP")
 
+    for name in ("LICENSE", "NOTICE"):
+        files[name] = git("show", f"{commit}:{name}")
+
     output.mkdir(parents=True, exist_ok=True)
     integration = output / "ede.zip"
     recovery = output / f"ede-v{manifest['version']}-recovery.zip"

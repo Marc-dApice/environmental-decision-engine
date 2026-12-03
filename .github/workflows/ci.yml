@@ -23,6 +23,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
@@ -50,6 +52,12 @@ jobs:
       - name: Enforce portable core boundary
         run: python scripts/check_core_boundary.py
 
+      - name: Check dependency consistency and advisories
+        run: |
+          python -m pip install "pip-audit==2.10.1"
+          python -m pip check
+          python -m pip_audit --progress-spinner off
+
       - name: Build package
         run: python -m build
 
@@ -60,6 +68,17 @@ jobs:
           cmp dist/d0/SHA256SUMS dist/d0-repeat/SHA256SUMS
           cd dist/d0
           sha256sum -c SHA256SUMS
+
+      - name: Scan the published history and release ZIPs
+        run: |
+          archive="$RUNNER_TEMP/gitleaks.tar.gz"
+          curl --fail --silent --show-error --location \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
+            --output "$archive"
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $archive" | sha256sum -c
+          tar -xzf "$archive" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" git --log-opts=HEAD --redact --no-banner .
+          "$RUNNER_TEMP/gitleaks" dir --max-archive-depth 1 --redact --no-banner dist/d0
 
       - name: Render and exercise the exact integration ZIP
         run: |

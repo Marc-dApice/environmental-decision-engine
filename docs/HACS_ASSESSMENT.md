@@ -26,11 +26,12 @@ Current official integration repository requirements were reviewed at:
 
 Core 2026.12.0 uses the built-in Marketplace for HACS-managed integrations. The package metadata
 names the commit-produced `ede.zip`. Enable pre-releases when selecting the intended alpha.
-The candidate is available for local engineering review. Publication awaits the licence and
-repository approvals, CI, exact repository validation and remaining acceptance cases. See the
+The candidate is available for engineering review. Apache-2.0 is applied. Public visibility
+awaits historical disclosure clearance, repository validation and release approval. See the
 [D0 handover](D0_HANDOVER.md) and [installation guide](../INSTALLATION.md).
 
-The GitHub API returned not found for the proposed destination with current access.
+The authenticated owner listing confirmed the destination was available before it was
+created privately.
 Marketplace retrieval requires a public repository. Returning to private leaves previously
 downloaded copies in circulation and blocks new retrievals.
 

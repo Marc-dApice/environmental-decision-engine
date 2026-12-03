@@ -1,19 +1,15 @@
-# Licence decision options
+# Licensing and third-party material
 
-No licence has been selected or applied. Until the owner approves one, the source is not offered
-for public redistribution. Default Marketplace/HACS inclusion ultimately requires a public
-repository and an OSI-approved licence.
+The owner approved Apache-2.0 for Environmental Decision Engine. The Git repository and
+both integration ZIPs include [LICENSE](../LICENSE) and [NOTICE](../NOTICE). The Python
+distribution declares the same SPDX identifier and includes both files.
 
-Options for owner review:
+The review found no third-party code or assets bundled in the integration. The brand icon was
+created for EDE. The panel is integration source, with no vendored frontend library. Examples
+and tests use synthetic data. The project uses Home Assistant Core and Frontend (Apache-2.0)
+and Core's installed `probatio` library (MIT) through their imports and interfaces. Their
+files stay in the Home Assistant installation. Development and CI tools remain separate
+from the integration ZIPs and retain their own licences.
 
-| Option | Practical effect | Main trade-off |
-| --- | --- | --- |
-| MIT | Short permissive grant; permits proprietary reuse with notice | Minimal reciprocal obligations |
-| Apache License 2.0 | Permissive grant plus explicit patent terms and NOTICE mechanics | Longer compliance text |
-| Mozilla Public License 2.0 | File-level copyleft; modified MPL files remain open | More compliance complexity than permissive licences |
-| GNU GPL v3 | Strong copyleft for distributed derivative works | May deter proprietary integration or redistribution |
-
-Before selection, confirm goals for commercial reuse, patent protection, reciprocal changes,
-contributor policy, dependencies, brand assets, and documentation. Add the chosen licence only
-after explicit owner approval, then update manifest/docs/release checks together.
+Prior commit attribution remains intact.
 

@@ -17,13 +17,12 @@ and household deployment require separate evidence.
 
 ## Milestone C handover
 
-Milestone C is locally verified on `codex/milestone-c-system-assurance` in
-`<EDE workspace>`.
+Milestone C is locally verified on `codex/milestone-c-system-assurance`.
 The starting branch `codex/milestone-b-source-management` was clean at
 `f3c1172cfb41c6b21d8c6d8b197100f2b67d68f4`. Its Python 3.14.2 baseline reproduced
 108 tests and 93.81% branch-aware coverage. The earlier foundation commits are
 `af0408744276f84a01078b84c032b10c6745795d` and `69959b9559b716d92c889a65764c99714ec3703b`.
-Local commits use the established `Codex <codex@local.invalid>` convention.
+Historical development commits retain their original `Codex <codex@local.invalid>` attribution.
 
 The canonical standards default branch `main` resolved live to
 `5faed7071591717ad4d2f2be0f66c9c3aeb7682b`. The entry point and `capabilities`,
