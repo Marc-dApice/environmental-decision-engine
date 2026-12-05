@@ -26,9 +26,10 @@ def test_manifest_and_hacs_baselines_are_consistent() -> None:
     )
     hacs = cast(dict[str, object], json.loads((ROOT / "hacs.json").read_text(encoding="utf-8")))
     assert manifest["domain"] == "ede"
-    assert manifest["version"] == "0.1.0-alpha.1"
+    assert manifest["version"] == "0.1.0-alpha.2"
     assert manifest["requirements"] == []
     assert manifest["config_flow"] is True
+    assert manifest["integration_type"] == "service"
     assert hacs["homeassistant"] == "2026.12.0"
     assert hacs["zip_release"] is True
     assert hacs["filename"] == "ede.zip"

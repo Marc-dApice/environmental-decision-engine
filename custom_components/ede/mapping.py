@@ -1,0 +1,157 @@
+"""Home Assistant mapping helpers shared by config flows and the EDE panel."""
+
+import re
+from copy import deepcopy
+from typing import Any, cast
+
+from homeassistant.const import ATTR_DEVICE_CLASS, ATTR_UNIT_OF_MEASUREMENT
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
+
+from .core.contracts import DataType
+from .core.errors import ContractError
+
+_TEMPERATURE_UNITS = frozenset({"°C", "°F", "K"})
+_IDENTIFIER_TOKEN = re.compile(r"[^a-z0-9]+")
+
+
+def add_source_mapping(
+    hass: HomeAssistant,
+    value: dict[str, object],
+    data: dict[str, Any],
+    *,
+    existing_only: bool = False,
+) -> dict[str, object]:
+    """Add one HA entity mapping while retaining the v1 document contract."""
+    document = deepcopy(value)
+    inputs = cast(list[dict[str, object]], document["logical_inputs"])
+    sources = cast(list[dict[str, object]], document["source_mappings"])
+    identifier = str(data["logical_input"]).strip()
+    if "." not in identifier:
+        identifier = f"custom.{identifier}"
+    selected = next((item for item in inputs if item["identifier"] == identifier), None)
+    if selected is None and existing_only:
+        raise ContractError("Choose an existing logical input")
+
+    entity_id = str(data["entity"])
+    registered = er.async_get(hass).async_get(entity_id)
+    canonical_entity = registered.entity_id if registered else entity_id
+    if any(
+        item["logical_input_id"] == identifier
+        and (
+            (registered is not None and item.get("registry_id") == registered.id)
+            or (registered is None and item["entity_id"] == canonical_entity)
+        )
+        and item.get("entity_attribute") == _blank(data.get("entity_attribute"))
+        for item in sources
+    ):
+        raise ContractError("That source is already mapped to this logical input")
+
+    if selected is None:
+        selected = _new_logical_input(hass, identifier, entity_id, data)
+        inputs.append(selected)
+    else:
+        _validate_existing(selected, data)
+
+    role, object_id = canonical_entity.split(".", 1)
+    provider = f"{role}.entity_{object_id}"
+    attribute = _blank(data.get("entity_attribute"))
+    if attribute:
+        attribute_id = _IDENTIFIER_TOKEN.sub("_", attribute.lower()).strip("_")
+        if not attribute_id:
+            raise ContractError("Entity attribute must contain a letter or number")
+        provider = f"{provider}_attribute_{attribute_id}"
+    mapping_id = f"{identifier}.{provider}"
+    if any(item["identifier"] == mapping_id for item in sources):
+        raise ContractError("That source identifier already exists")
+
+    source_unit = _blank(data.get("source_unit"))
+    if source_unit is None and attribute is None:
+        state = hass.states.get(canonical_entity)
+        if state is not None:
+            source_unit = _blank(state.attributes.get(ATTR_UNIT_OF_MEASUREMENT))
+    sources.append(
+        {
+            "identifier": mapping_id,
+            "logical_input_id": identifier,
+            "physical_source_id": provider,
+            "integration_domain": registered.platform if registered else role,
+            "entity_id": canonical_entity,
+            "registry_id": registered.id if registered else None,
+            "entity_attribute": attribute,
+            "timestamp_attribute": _blank(data.get("timestamp_attribute")),
+            "data_type": selected["data_type"],
+            "source_unit": source_unit,
+            # This misspelled v1 contract key is intentionally retained for compatibility.
+            "measurement_boundary": str(
+                data.get("measurement_scope") or selected.get("measurement_scope") or identifier
+            ).strip(),
+            "priority": int(data["priority"]),
+            "freshness_seconds": int(data["freshness"]),
+            "expected_update_interval_seconds": _optional_int(data.get("cadence")),
+            "recovery_observations": int(data["recovery"]),
+            "semantically_verified": bool(data["verified"]),
+        }
+    )
+    return document
+
+
+def _new_logical_input(
+    hass: HomeAssistant, identifier: str, entity_id: str, data: dict[str, Any]
+) -> dict[str, object]:
+    data_type = str(data["data_type"])
+    unit = _blank(data.get("unit"))
+    display_name = str(data.get("display_name") or identifier).strip()
+    semantics = identifier
+    logical: dict[str, object] = {
+        "identifier": identifier,
+        "display_name": display_name,
+        "domain": "custom",
+        "data_type": data_type,
+        "unit": unit,
+        "measurement_semantics": semantics,
+        "measurement_scope": str(data["measurement_scope"]).strip(),
+        "allowed_values": [
+            item.strip()
+            for item in str(data.get("allowed_values") or "").split(",")
+            if item.strip()
+        ],
+    }
+    state = hass.states.get(entity_id)
+    source_unit = _blank(data.get("source_unit"))
+    if source_unit is None and state is not None:
+        source_unit = _blank(state.attributes.get(ATTR_UNIT_OF_MEASUREMENT))
+    if (
+        data_type == DataType.NUMBER.value
+        and unit in _TEMPERATURE_UNITS
+        and source_unit in _TEMPERATURE_UNITS
+        and state is not None
+        and state.attributes.get(ATTR_DEVICE_CLASS) == "temperature"
+    ):
+        logical.update(
+            measurement_semantics="temperature",
+            measurement_kind="instantaneous",
+            publication={"device_class": "temperature", "state_class": "measurement"},
+        )
+    return logical
+
+
+def _validate_existing(logical: dict[str, object], data: dict[str, Any]) -> None:
+    supplied_type = data.get("data_type")
+    if supplied_type is not None and supplied_type != logical["data_type"]:
+        raise ContractError("Backup value type must match the logical input")
+    scope = str(data.get("measurement_scope") or logical.get("measurement_scope") or "").strip()
+    existing_scope = str(logical.get("measurement_scope") or "").strip()
+    if existing_scope and scope != existing_scope:
+        raise ContractError("Backup measurement scope must match the logical input")
+
+
+def _blank(value: object) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _optional_int(value: object) -> int | None:
+    return None if value in (None, "") else int(cast(str | int, value))

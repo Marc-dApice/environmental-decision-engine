@@ -5,6 +5,34 @@ Assistant compatibility is documented separately.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.2] - 2026-12-05
+
+### Added
+
+- Targeted Input mappings workflow for selecting an existing logical input, reviewing sources
+  in priority order, adding a semantically verified fallback and previewing the sensor name and
+  entity ID before activation.
+- Contextual setup, empty-state and sidebar guidance with direct navigation where Home Assistant
+  supports it.
+- Exact released-alpha.1 upgrade acceptance for configuration, registry identity, Recorder
+  history and native temperature statistics.
+
+### Changed
+
+- Classify EDE as a service integration so it remains discoverable in Core 2026.12 Devices &
+  Services; the monitoring panel remains administrator-only.
+- Add temperature device and measurement state metadata only to unambiguous instantaneous
+  temperature inputs with compatible source units.
+
+### Fixed
+
+- Preserve canonical preview confirmation after normalisation so panel-created fallback sources
+  activate without a false confirmation mismatch.
+- Preserve v1 identifiers, explicit publication settings and the existing
+  `measurement_boundary` configuration key during metadata migration.
+
+## [0.1.0-alpha.1] - 2026-12-04
+
 ### Added
 
 - Milestone A repository and packaging skeleton.
@@ -24,10 +52,6 @@ Assistant compatibility is documented separately.
 ### Changed
 
 - Primary Home Assistant acceptance target to 2026.12.0, with 2026.11.3 retained as secondary.
-
-## [0.1.0-alpha.1] - Unreleased
-
-The local candidate adds native observation-only sensors, a config flow and status panel,
-a serial SQLite worker, staged v1 settings, local incident events, diagnostics and isolated
-fault trials. GitHub publication and actual managed installation remain separate.
+- Native observation-only sensors, a config flow and status panel, a serial SQLite worker,
+  staged v1 settings, local incident events, diagnostics and isolated fault trials.
 

@@ -1,19 +1,34 @@
 # Project status and continuation record
 
-Last updated 2026-12-03 (Australia/Sydney).
+Last updated 2026-12-05 (Australia/Sydney).
 
 ## Milestone D0 monitoring pilot
 
-Development continues on `codex/milestone-d0-monitoring-pilot` from clean Milestone C
-`6fbc3076bc49bc1b5093fd3dee14f0bd4adc8209`. The baseline reproduced 149 tests and 94.43%
-portable branch coverage. The canonical default `main` resolved to
+The clean public-history repository released `v0.1.0-alpha.1`; alpha.2 development continues on
+`codex/v0.1.0-alpha.2` from `c69f933`. This focused compatibility update makes setup
+discoverable through Devices & Services, adds an existing-input fallback workflow and migrates
+eligible instantaneous temperature outputs to native measurement statistics metadata without
+changing public identity. The last confirmed portable suite before final candidate validation
+contained 158 passing tests; unfinished browser runs are not included in that count.
+
+The canonical default `main` resolved live to
 `5faed7071591717ad4d2f2be0f66c9c3aeb7682b`. The capabilities, integrations, entities,
 automation, frontend, security, quality-testing and distribution-release references were read
-at that revision. PR #2 was open, so the user's explicit managed-installation requirements apply.
+at that revision. The separate standards handoff is [recorded here](STANDARDS_FEEDBACK_ALPHA2.md)
+and does not gate EDE.
+
+Isolated Core 2026.12.0 acceptance uses the exact released alpha.1 ZIP as its baseline. The
+working alpha.2 package preserved configuration, registry identity, a user-assigned entity ID
+and name, and existing Recorder rows. Recorder then created 12 short-term and one hourly
+statistics row for the eligible temperature entity. The rendered fresh-install path found the
+sidebar, added a second source to the same input, previewed the existing entity and exercised
+failover, all-unavailable, recovery and restart. Exact committed-package validation and the
+authorised review-branch/sandbox gates are recorded in the final alpha.2 test report.
 
 See the [D0 handover](D0_HANDOVER.md), [milestone gates](MILESTONES.md), [installation](../INSTALLATION.md)
-and [owner pilot plan](../PILOT_TEST_PLAN.md). GitHub publication, managed download acceptance
-and household deployment require separate evidence.
+and [owner pilot plan](../PILOT_TEST_PLAN.md). A dedicated GitHub review branch and the named
+HA-EDE-Sandbox are authorised only after release-candidate checks; merge, tag, release and
+production deployment remain separate gates.
 
 ## Milestone C handover
 

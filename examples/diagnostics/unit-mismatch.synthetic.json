@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "ede_version": "0.1.0-alpha.1",
+  "ede_version": "0.1.0-alpha.2",
   "core_contract_version": 3,
   "diagnostic_id": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   "configuration_revision": "revision_0123456789abcdef",

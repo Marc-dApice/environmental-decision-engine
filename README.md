@@ -8,13 +8,18 @@ thermal comfort, occupancy, weather, air quality, water, and other household sys
 ## Current status
 
 Milestone D0 brings the portable source manager and system assurance into Home Assistant.
-The local alpha candidate installs empty and offers native read-only sensors, source mappings,
-reliability history, incidents, redacted diagnostics and isolated fault simulation.
+Version `0.1.0-alpha.2` installs empty and offers native read-only sensors, source mappings,
+reliability history, incidents, redacted diagnostics and isolated fault simulation. Add EDE from
+**Settings → Devices & services**, then use the admin-only **EDE** sidebar panel to review an
+input and add a primary or fallback source without editing JSON.
 
 **Resolved Input Entities** publish one entity per enabled logical input. The Health
 Monitor and Incident Manager measure reliability and redundancy and publish local
 `ede_incident` events. Namespaces and the `ede_source` attribute identify the owner of each
 entity. See the [standalone temperature example](examples/resolved-inputs.synthetic.json).
+Eligible instantaneous temperature outputs publish Home Assistant's temperature device class
+and measurement state class so Recorder can generate long-term statistics. Unknown,
+incompatible and accumulated inputs are not inferred.
 
 EDE is observation-only during the initial release programme:
 

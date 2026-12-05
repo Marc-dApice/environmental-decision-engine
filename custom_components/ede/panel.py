@@ -13,10 +13,12 @@ from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 
 from . import EDE_VERSION
 from .core.configuration import EDEConfiguration, load_configuration
 from .core.errors import ContractError
+from .mapping import add_source_mapping
 from .runtime import (
     CONF_DOCUMENT,
     CONF_LOCAL_NOTIFICATIONS,
@@ -86,7 +88,10 @@ def _preview(
         revision = sha256(json.dumps(contents, sort_keys=True).encode()).hexdigest()[:16]
         candidate = replace(candidate, revision=revision)
     descriptors = describe_configuration(hass, entry, candidate)
-    digest = sha256((current.revision + raw).encode()).hexdigest()
+    canonical = json.dumps(
+        candidate.to_dict(), allow_nan=False, sort_keys=True, separators=(",", ":")
+    )
+    digest = sha256((current.revision + canonical).encode()).hexdigest()
     before = {item.identifier for item in current.logical_inputs}
     after = {item.identifier for item in candidate.logical_inputs}
     details: dict[str, object] = {
@@ -96,6 +101,19 @@ def _preview(
         "inputs": len(after),
         "sources": len(candidate.source_mappings),
         "entities": [item.suggested_entity_id for item in descriptors],
+        "entity_changes": [
+            {
+                "logical_input": item.logical_input,
+                "name": item.name,
+                "entity_id": actual or item.suggested_entity_id,
+                "change": "existing" if actual else "new",
+            }
+            for item in descriptors
+            if item.owner.value == "source_manager"
+            for actual in (
+                er.async_get(hass).async_get_entity_id(item.platform.value, DOMAIN, item.unique_id),
+            )
+        ],
         "confirmation": digest,
     }
     return candidate, digest, details
@@ -141,6 +159,7 @@ async def _activate(hass: HomeAssistant, entry: ConfigEntry, document: EDEConfig
                 "previous",
                 "restore",
                 "preview_source",
+                "preview_add_source",
                 "diagnostic",
                 "acknowledge",
                 "simulate",
@@ -156,6 +175,17 @@ async def _activate(hass: HomeAssistant, entry: ConfigEntry, document: EDEConfig
         probatio.Optional("fault"): str,
         probatio.Optional("seconds"): int,
         probatio.Optional("paused"): bool,
+        probatio.Optional("logical_input"): str,
+        probatio.Optional("entity"): str,
+        probatio.Optional("entity_attribute"): str,
+        probatio.Optional("timestamp_attribute"): str,
+        probatio.Optional("source_unit"): str,
+        probatio.Optional("measurement_scope"): str,
+        probatio.Optional("priority"): int,
+        probatio.Optional("freshness"): int,
+        probatio.Optional("cadence"): int,
+        probatio.Optional("recovery"): int,
+        probatio.Optional("verified"): bool,
     }
 )
 @websocket_api.require_admin
@@ -195,6 +225,27 @@ async def websocket_panel(
         elif operation == "preview_source":
             document, _, _ = _preview(hass, entry, runtime.document, msg["document"])
             result = runtime.preview(document, msg["identifier"])
+        elif operation == "preview_add_source":
+            addition = add_source_mapping(
+                hass,
+                runtime.document.to_dict(),
+                {
+                    "logical_input": msg["logical_input"],
+                    "entity": msg["entity"],
+                    "entity_attribute": msg.get("entity_attribute"),
+                    "timestamp_attribute": msg.get("timestamp_attribute"),
+                    "source_unit": msg.get("source_unit"),
+                    "measurement_scope": msg["measurement_scope"],
+                    "priority": msg["priority"],
+                    "freshness": msg["freshness"],
+                    "cadence": msg.get("cadence"),
+                    "recovery": msg["recovery"],
+                    "verified": msg["verified"],
+                },
+                existing_only=True,
+            )
+            candidate, _, details = _preview(hass, entry, runtime.document, addition)
+            result = {"document": candidate.to_dict(), "details": details}
         else:
             restoring = operation in ("previous", "restore")
             value = entry.options.get(CONF_PREVIOUS) if restoring else msg.get("document")

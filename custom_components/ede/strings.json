@@ -4,7 +4,7 @@
     "step": {
       "user": {
         "title": "Set up EDE monitoring",
-        "description": "Create an observation-only monitoring instance. Add sources in Configure or open EDE in the sidebar.",
+        "description": "Create an observation-only monitoring instance. After setup, open **EDE** in the Home Assistant sidebar to configure inputs and backup sources. If the sidebar item is not visible, refresh Home Assistant, then open **Settings → Devices & services → EDE → Configure**.",
         "data": {"name": "Instance name"}
       },
       "reconfigure": {
@@ -19,6 +19,7 @@
     "step": {
       "init": {
         "title": "EDE settings",
+        "description": "Configure source mappings in the EDE sidebar panel. [Open the EDE panel]({panel_url}). Navigation fallback: close this dialog and select **EDE** in the sidebar.",
         "menu_options": {"mapping": "Add a source mapping", "notifications": "Incident notifications"}
       },
       "mapping": {

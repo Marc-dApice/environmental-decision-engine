@@ -80,6 +80,9 @@ const STYLE = `
   article, details { padding: .85rem; margin: .5rem 0; background: var(--card-background-color);
     border: 1px solid var(--divider-color); border-radius: .7rem; }
   summary { cursor: pointer; }
+  a { color: var(--primary-color); }
+  .source-card h3 { margin-block: 0 .35rem; }
+  .sensor-preview { border-inline-start: .3rem solid var(--primary-color); }
 `;
 
 class EDEMonitoringPanel extends HTMLElement {
@@ -90,6 +93,7 @@ class EDEMonitoringPanel extends HTMLElement {
   #status = {};
   #draft;
   #candidate;
+  #selectedInput;
   #message;
   #main;
   #nav;
@@ -114,7 +118,7 @@ class EDEMonitoringPanel extends HTMLElement {
 
   connectedCallback() {
     if (!this.#timer) this.#timer = window.setInterval(() => {
-      if (this.#tab === "Fault simulation" && this.#entry) void this.#simulationRefresh();
+      if (this.#tab === "Fault simulation" && this.#entry) void this._simulationRefresh();
     }, 2000);
   }
 
@@ -135,6 +139,7 @@ class EDEMonitoringPanel extends HTMLElement {
       this.#entry = next;
       this.#draft = undefined;
       this.#candidate = undefined;
+      this.#selectedInput = undefined;
       if (this.#hass) void this.#refresh();
     }
   }
@@ -175,7 +180,7 @@ class EDEMonitoringPanel extends HTMLElement {
       const control = button(tab, () => {
         this.#tab = tab;
         this.#render();
-          if (tab === "Fault simulation") void this.#simulationRefresh();
+          if (tab === "Fault simulation") void this._simulationRefresh();
         if ((tab === "Settings" || tab === "Input mappings") && !this.#draft) {
           void this.#loadDraft();
         }
@@ -193,8 +198,16 @@ class EDEMonitoringPanel extends HTMLElement {
       case "Overview":
         this.#main.append(element("p",
           `${inputs.length} logical inputs • ${sources.length} sources • ${incidents.length} active incidents`));
-        if (!inputs.length) this.#main.append(element("p",
-          "Add a mapping in the integration's Configure menu using the Home Assistant entity selector."));
+        if (!inputs.length) {
+          const empty = element("p");
+          empty.append("No inputs are configured. Create the first input from ",
+            this.#link("Settings → Devices & services → EDE → Configure", "/config/integrations/integration/ede"),
+            ", then return here to add its fallback source.");
+          this.#main.append(empty);
+        } else {
+          this.#main.append(element("p",
+            "Open Input mappings to review source priority, add a fallback and preview the published sensor before saving."));
+        }
         break;
       case "Input mappings":
         this.#mappings();
@@ -292,41 +305,157 @@ class EDEMonitoringPanel extends HTMLElement {
     await this.#run(async () => {
       const {document} = await this.#request("export");
       this.#draft = document;
+      if (!this.#draft.logical_inputs.some(item => item.identifier === this.#selectedInput)) {
+        this.#selectedInput = this.#draft.logical_inputs[0]?.identifier;
+      }
       this.#candidate = undefined;
       this.#render();
     });
   }
 
   #mappings() {
-    this.#main.append(element("p", "Use the integration's Configure menu to add a source with the native entity selector."));
+    const guidance = element("article", null, "workflow-guidance");
+    guidance.append(element("h3", "Map Home Assistant sources to one EDE sensor"),
+      element("p", "EDE observes existing Home Assistant entities and publishes one stable resolved sensor for each logical input."));
+    const steps = element("ol");
+    for (const text of [
+      "Choose an existing Home Assistant entity as the physical source.",
+      "Select an existing logical input to add a fallback to the same sensor. Create a new logical input only for a different measurement.",
+      "Confirm that unit, meaning and measurement scope match, then set source priority.",
+      "Preview the sensor name and entity ID, then save the source.",
+    ]) steps.append(element("li", text));
+    guidance.append(steps);
+    this.#main.append(guidance, element("p",
+      "Choose a logical input below to review its primary and fallback sources in priority order."));
     if (!this.#draft) return;
-    for (const input of this.#draft.logical_inputs) {
-      const group = element("details");
-      group.append(element("summary", input.display_name || input.identifier));
-      group.append(this.#editor(input, ["identifier", "domain"]));
-      for (const mapping of this.#draft.source_mappings.filter(s => s.logical_input_id === input.identifier)
-        .sort((left, right) => left.priority - right.priority)) {
-        const details = element("details");
-        details.append(element("summary", `${mapping.priority} · ${mapping.entity_id}`));
-        details.append(this.#editor(mapping, ["identifier", "logical_input_id", "registry_id"]));
-        details.append(button("Preview observation", () => this.#run(async () => {
-          const observation = await this.#request("preview_source", {
-            document: this.#draft, identifier: mapping.identifier,
-          });
-          details.querySelector("pre")?.remove();
-          details.append(jsonBox(observation));
-        })));
-        details.append(button("Remove mapping from draft", () => {
-          if (!window.confirm(`Remove ${mapping.entity_id} from this draft?`)) return;
-          this.#draft.source_mappings = this.#draft.source_mappings.filter(s => s !== mapping);
-          this.#candidate = undefined;
-          this.#render();
-        }));
-        group.append(details);
-      }
-      this.#main.append(group);
+    if (!this.#draft.logical_inputs.length) {
+      const message = element("p");
+      message.append("Create the first logical input from ",
+        this.#link("Settings → Devices & services → EDE → Configure", "/config/integrations/integration/ede"),
+        ". Return to EDE in the sidebar to add backup sources.");
+      this.#main.append(message);
+      return;
     }
+    const inputPicker = element("select");
+    for (const input of this.#draft.logical_inputs) {
+      const option = element("option", `${input.display_name} · ${input.identifier}`);
+      option.value = input.identifier;
+      option.selected = input.identifier === this.#selectedInput;
+      inputPicker.append(option);
+    }
+    inputPicker.addEventListener("change", () => {
+      this.#selectedInput = inputPicker.value;
+      this.#candidate = undefined;
+      this.#render();
+    });
+    this.#main.append(field("Logical input", inputPicker));
+    const input = this.#draft.logical_inputs.find(item => item.identifier === this.#selectedInput);
+    if (!input) return;
+    const published = (this.#status.entities ?? []).find(item => item.logical_input === input.identifier);
+    if (published) this.#main.append(element("p",
+      `Published sensor · ${published.name} · ${published.entity_id || published.suggested_entity_id}`));
+    const mappings = this.#draft.source_mappings
+      .filter(source => source.logical_input_id === input.identifier)
+      .sort((left, right) => left.priority - right.priority);
+    mappings.forEach((mapping, index) => {
+      const details = element("details", null, "source-card");
+      const role = index === 0 ? "Primary source" : `Backup source ${index}`;
+      details.append(element("summary", `${role} · ${mapping.entity_id} · priority ${mapping.priority}`));
+      details.append(this.#editor(mapping, ["identifier", "logical_input_id", "registry_id"]));
+      const actions = element("div", null, "actions");
+      actions.append(button("Preview observation", () => this.#run(async () => {
+        const observation = await this.#request("preview_source", {
+          document: this.#draft, identifier: mapping.identifier,
+        });
+        details.querySelector("pre")?.remove();
+        details.append(jsonBox(observation));
+      })), button("Remove from draft", () => {
+        if (!window.confirm(`Remove ${mapping.entity_id} from this draft?`)) return;
+        this.#draft.source_mappings = this.#draft.source_mappings.filter(source => source !== mapping);
+        this.#candidate = undefined;
+        this.#render();
+      }));
+      details.append(actions);
+      this.#main.append(details);
+    });
+    this.#main.append(this.#backupForm(input, mappings));
     this.#main.append(this.#previewActions());
+  }
+
+  #link(label, href) {
+    const link = element("a", label);
+    link.href = href;
+    return link;
+  }
+
+  #backupForm(input, mappings) {
+    const block = element("article", null, "source-card");
+    block.append(element("h3", mappings.length ? "Add a backup source" : "Add the first source"),
+      element("p", "The source must measure the same value, unit and scope as this logical input."));
+    const entityPicker = element("ha-entity-picker");
+    entityPicker.hass = this.#hass;
+    entityPicker.setAttribute("allow-custom-entity", "");
+    let entityId = "";
+    entityPicker.addEventListener("value-changed", event => {
+      entityId = event.detail?.value ?? "";
+    });
+    const sourceUnit = element("input");
+    sourceUnit.value = input.unit ?? "";
+    const priority = element("input");
+    priority.type = "number";
+    priority.min = "0";
+    priority.required = true;
+    priority.value = String(mappings.length ? Math.max(...mappings.map(item => item.priority)) + 100 : 100);
+    const freshness = element("input");
+    freshness.type = "number";
+    freshness.min = "1";
+    freshness.required = true;
+    freshness.value = "300";
+    const cadence = element("input");
+    cadence.type = "number";
+    cadence.min = "1";
+    const recovery = element("input");
+    recovery.type = "number";
+    recovery.min = "1";
+    recovery.required = true;
+    recovery.value = "3";
+    const scope = element("input");
+    scope.value = input.measurement_scope ?? "";
+    scope.readOnly = true;
+    const verified = element("input");
+    verified.type = "checkbox";
+    const grid = element("div", null, "grid");
+    grid.append(field("Home Assistant source entity", entityPicker),
+      field("Source unit", sourceUnit), field("Priority (lower is preferred)", priority),
+      field("Fresh for seconds", freshness), field("Expected delivery interval in seconds", cadence),
+      field("Distinct observations before recovery", recovery), field("Measurement scope", scope),
+      field("I verified this source measures the same input and scope", verified));
+    const preview = button("Preview backup source", () => this.#run(async () => {
+      if (!entityId) throw new Error("Choose a Home Assistant source entity.");
+      if (!verified.checked) throw new Error("Confirm semantic equivalence before previewing.");
+      if ([priority, freshness, recovery].some(control => !control.reportValidity())) return;
+      const result = await this.#request("preview_add_source", {
+        logical_input: input.identifier,
+        entity: entityId,
+        source_unit: sourceUnit.value,
+        measurement_scope: scope.value,
+        priority: Number(priority.value),
+        freshness: Number(freshness.value),
+        ...(cadence.value ? {cadence: Number(cadence.value)} : {}),
+        recovery: Number(recovery.value),
+        verified: true,
+      });
+      this.#candidate = {
+        document: result.document,
+        details: result.details,
+        logicalInput: input.identifier,
+        actionLabel: "Save backup source",
+        successMessage: "Backup source saved.",
+      };
+      this.#showCandidate();
+    }));
+    block.append(grid, preview);
+    return block;
   }
 
   #editor(record, locked) {
@@ -401,13 +530,19 @@ class EDEMonitoringPanel extends HTMLElement {
     const candidate = this.#candidate;
     const block = element("article", null, "preview");
     const {confirmation, ...preview} = candidate.details;
-    block.append(jsonBox(preview), button(candidate.restore ? "Restore revision" : "Activate changes", () =>
+    const entity = preview.entity_changes?.find(item =>
+      !candidate.logicalInput || item.logical_input === candidate.logicalInput);
+    if (entity) block.append(element("p",
+      `${entity.change === "existing" ? "Existing sensor will be updated" : "New sensor will be created"} · ${entity.name} · ${entity.entity_id}`,
+      "sensor-preview"));
+    block.append(jsonBox(preview), button(candidate.restore ? "Restore revision" :
+      (candidate.actionLabel ?? "Activate changes"), () =>
       this.#run(async () => {
         await this.#request(candidate.restore ? "restore" : "activate",
           {confirmation, ...(candidate.restore ? {} : {document: candidate.document})});
         await this.#loadDraft();
         await this.#refresh();
-        this.#message.textContent = "Configuration activated.";
+        this.#message.textContent = candidate.successMessage ?? "Configuration activated.";
       })));
     this.#main.append(block);
   }
@@ -440,13 +575,13 @@ class EDEMonitoringPanel extends HTMLElement {
     const actions = element("div", null, "actions");
     actions.append(button("Start isolated simulation", () => this.#run(async () => {
       if (!source.value || !seconds.reportValidity()) return;
-      await this.#simulationRefresh("simulate", {identifier: source.value, fault: fault.value, seconds: Number(seconds.value)});
-    })), button("Cancel simulation", () => this.#simulationRefresh("cancel_simulation")),
-    button("Refresh simulation", () => this.#simulationRefresh()));
+      await this._simulationRefresh("simulate", {identifier: source.value, fault: fault.value, seconds: Number(seconds.value)});
+    })), button("Cancel simulation", () => this._simulationRefresh("cancel_simulation")),
+    button("Refresh simulation", () => this._simulationRefresh()));
     this.#main.append(controls, actions);
   }
 
-  async #simulationRefresh(operation = "simulation_status", args = {}) {
+  async _simulationRefresh(operation = "simulation_status", args = {}) {
     await this.#run(async () => {
       const result = await this.#request(operation, args);
       if (this.#tab !== "Fault simulation") return;

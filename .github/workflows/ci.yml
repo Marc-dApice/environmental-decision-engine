@@ -86,6 +86,14 @@ jobs:
           python -m playwright install --with-deps chromium
           python scripts/accept_ha.py dist/d0/ede.zip --browser
 
+      - name: Upgrade the released alpha.1 package and compile temperature statistics
+        run: |
+          curl --fail --silent --show-error --location \
+            https://github.com/Marc-dApice/environmental-decision-engine/releases/download/v0.1.0-alpha.1/ede.zip \
+            --output "$RUNNER_TEMP/ede-v0.1.0-alpha.1.zip"
+          echo "4a580c144d3e72dfb7653169b8a5e23e7b970ac69d9df3ad40e97d8290bbc4aa  $RUNNER_TEMP/ede-v0.1.0-alpha.1.zip" | sha256sum -c
+          python scripts/accept_upgrade.py "$RUNNER_TEMP/ede-v0.1.0-alpha.1.zip" dist/d0/ede.zip
+
       - name: Retain the validated local release candidate
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

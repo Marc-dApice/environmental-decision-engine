@@ -179,14 +179,25 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
         events.append(event.data)
 
     hass.bus.async_listen("ede_incident", listen)
-    flow = await hass.config_entries.flow.async_init("ede", context={"source": "user"})
-    assert flow["type"] == "form", flow
-    created = await hass.config_entries.flow.async_configure(flow["flow_id"], {"name": "EDE pilot"})
-    assert created["type"] == "create_entry", created
-    entry = created["result"]
+    if browser:
+        await promote_http(endpoint, token)
+        await browser_onboard(hass, endpoint, port, token, owner.id)
+        entries = hass.config_entries.async_entries("ede")
+        assert len(entries) == 1, entries
+        entry = entries[0]
+        await wait_for(lambda: entry.state.value == "loaded", "browser-created entry loaded")
+    else:
+        flow = await hass.config_entries.flow.async_init("ede", context={"source": "user"})
+        assert flow["type"] == "form", flow
+        created = await hass.config_entries.flow.async_configure(
+            flow["flow_id"], {"name": "EDE pilot"}
+        )
+        assert created["type"] == "create_entry", created
+        entry = created["result"]
     assert entry.state.value == "loaded", entry
     assert not entry.runtime_data.descriptors
     module = __import__("custom_components.ede", fromlist=["__file__"])
+    assert module.__file__ is not None
     assert Path(module.__file__).is_relative_to(config), module.__file__
     print("Verified empty install and onboarding from the extracted release", flush=True)
     registry = er.async_get(hass)
@@ -194,6 +205,10 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
         "sensor", "input_number", "ede_acceptance_primary", suggested_object_id="synthetic_primary"
     )
     assert registered_source.entity_id == PRIMARY
+    registered_backup = registry.async_get_or_create(
+        "sensor", "input_number", "ede_acceptance_backup", suggested_object_id="synthetic_backup"
+    )
+    assert registered_backup.entity_id == BACKUP
     options = await hass.config_entries.options.async_init(entry.entry_id)
     assert options["type"] == "menu"
     option_form = await hass.config_entries.options.async_configure(
@@ -223,6 +238,20 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
         lambda: registry.async_get("sensor.ede_sm_custom_dquick_uprobe") is not None,
         "native quick mapping and registered entity",
     )
+    if browser:
+        hass.states.async_set(
+            BACKUP,
+            "19",
+            {"device_class": "temperature", "unit_of_measurement": "°C"},
+        )
+        await browser_add_backup(hass, endpoint, port, token, entry.entry_id, owner.id)
+        quick_document = entry.options["document"]
+        quick_sources = [
+            item
+            for item in quick_document["source_mappings"]
+            if item["logical_input_id"] == "custom.quick_probe"
+        ]
+        assert len(quick_sources) == 2, quick_sources
     options = await hass.config_entries.options.async_init(entry.entry_id)
     option_form = await hass.config_entries.options.async_configure(
         options["flow_id"], {"next_step_id": "notifications"}
@@ -305,11 +334,15 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
                 "text publication",
             )
             assert hass.states.is_state("binary_sensor.ede_sm_custom_dpresence", "off")
-            assert hass.states.get("sensor.ede_sm_custom_dphase").attributes["options"] == [
+            phase_state = hass.states.get("sensor.ede_sm_custom_dphase")
+            assert phase_state is not None
+            assert phase_state.attributes["options"] == [
                 "ready",
                 "waiting",
             ]
-            assert hass.states.get(OUTPUT).attributes["ede_source"] == "source_manager"
+            output_state = hass.states.get(OUTPUT)
+            assert output_state is not None
+            assert output_state.attributes["ede_source"] == "source_manager"
             due = started + timedelta(seconds=2)
             await asyncio.sleep(max(0.0, (due - datetime.now(UTC)).total_seconds()))
             source(PRIMARY, "20")
@@ -378,10 +411,6 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
             assert all("simulation" not in event for event in events)
             print("Verified independent simulation, audit and expiry", flush=True)
             if browser:
-                request_id += 1
-                await ws.send_json({"id": request_id, "type": "http/config/promote"})
-                result = await ws.receive_json()
-                assert result["id"] == request_id and result["success"], result
                 await render(endpoint, port, token, entry.entry_id, owner.id)
             renamed = registry.async_update_entity(
                 PRIMARY, new_entity_id="sensor.synthetic_renamed"
@@ -428,6 +457,169 @@ async def verify_recorder(hass: HomeAssistant, started: datetime) -> None:
                 break
             await asyncio.sleep(0.2)
     print("Verified Recorder retained both source provenances at the same value", flush=True)
+
+
+async def promote_http(endpoint: str, token: str) -> None:
+    """Promote the isolated HTTP configuration before opening the frontend."""
+    import aiohttp
+
+    async with (
+        aiohttp.ClientSession() as session,
+        session.ws_connect(f"{endpoint}/api/websocket") as ws,
+    ):
+        assert (await ws.receive_json())["type"] == "auth_required"
+        await ws.send_json({"type": "auth", "access_token": token})
+        assert (await ws.receive_json())["type"] == "auth_ok"
+        await ws.send_json({"id": 1, "type": "http/config/promote"})
+        result = await ws.receive_json()
+        assert result["id"] == 1 and result["success"], result
+
+
+async def browser_onboard(
+    hass: HomeAssistant, url: str, port: int, token: str, user_id: str
+) -> None:
+    """Create an EDE config entry through the rendered integration dialog."""
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch()
+        context = await browser.new_context(viewport={"width": 1100, "height": 800})
+        await context.route(
+            "**/*",
+            lambda route: route.continue_()
+            if route.request.url.startswith(f"http://127.0.0.1:{port}/")
+            else route.abort(),
+        )
+        await context.add_init_script(f"""
+          localStorage.setItem("hassTokens", JSON.stringify({{
+            hassUrl: {json.dumps(url)}, access_token: {json.dumps(token)}, refresh_token: "unused",
+            clientId: {json.dumps(url + "/")}, expires: Date.now() + 3600000,
+            token_type: "Bearer", expires_in: 3600
+          }}));
+          localStorage.setItem("selectedUser", {json.dumps(user_id)});
+        """)
+        page = await context.new_page()
+        await page.goto(f"{url}/config/integrations/dashboard/add?domain=ede")
+        confirmation = page.get_by_text("Do you want to set up Environmental Decision Engine?")
+        try:
+            await confirmation.wait_for(timeout=10000)
+            await page.get_by_role("button", name="OK", exact=True).click()
+        except Exception:
+            pass
+        try:
+            await page.get_by_text("Create an observation-only monitoring instance").wait_for(
+                timeout=15000
+            )
+        except Exception:
+            visible = await page.evaluate("""() => {
+              const text = root => Array.from(root.children).map(el =>
+                (el.shadowRoot ? text(el.shadowRoot) : text(el)) ||
+                (el.checkVisibility?.() && el.textContent ? el.textContent.trim() : "")
+              ).filter(Boolean).join(" | ");
+              return text(document.body).slice(-2400);
+            }""")
+            print(f"Onboarding view {page.url}, {visible}", flush=True)
+            raise
+        name = page.locator("step-flow-form ha-form-string input").first
+        try:
+            await name.fill("EDE pilot", timeout=5000)
+        except Exception:
+            fields = await page.locator("*").evaluate_all("""els => els
+              .filter(el => /(input|field|selector|form)/i.test(el.tagName))
+              .map(el => `${el.tagName} label=${el.getAttribute("label")}`)
+            """)
+            print(f"Onboarding fields {fields}", flush=True)
+            raise
+        await page.get_by_role("button", name="Submit").click()
+        await page.get_by_text("EDE", exact=True).first.wait_for(timeout=15000)
+        await wait_for(
+            lambda: bool(hass.config_entries.async_entries("ede"))
+            and hass.config_entries.async_entries("ede")[0].state.value == "loaded",
+            "rendered setup completion",
+        )
+        print(
+            "Verified rendered Devices & Services onboarding and sidebar guidance",
+            flush=True,
+        )
+        await context.close()
+        await browser.close()
+
+
+async def browser_add_backup(
+    hass: HomeAssistant,
+    url: str,
+    port: int,
+    token: str,
+    entry_id: str,
+    user_id: str,
+) -> None:
+    """Add a second source to an existing input through the rendered EDE panel."""
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch()
+        context = await browser.new_context(viewport={"width": 1100, "height": 900})
+        await context.route(
+            "**/*",
+            lambda route: route.continue_()
+            if route.request.url.startswith(f"http://127.0.0.1:{port}/")
+            else route.abort(),
+        )
+        await context.add_init_script(f"""
+          localStorage.setItem("hassTokens", JSON.stringify({{
+            hassUrl: {json.dumps(url)}, access_token: {json.dumps(token)}, refresh_token: "unused",
+            clientId: {json.dumps(url + "/")}, expires: Date.now() + 3600000,
+            token_type: "Bearer", expires_in: 3600
+          }}));
+          localStorage.setItem("selectedUser", {json.dumps(user_id)});
+        """)
+        page = await context.new_page()
+        await page.goto(f"{url}/ede-{entry_id.lower()}")
+        await page.get_by_role("heading", name="Environmental Decision Engine").wait_for(
+            timeout=15000
+        )
+        await page.get_by_role("button", name="Input mappings", exact=True).click()
+        await page.get_by_role("heading", name="Add a backup source").wait_for(timeout=15000)
+        await page.get_by_text("Primary source", exact=False).wait_for(timeout=15000)
+        picker = page.locator("ha-entity-picker").first
+        try:
+            await picker.click()
+            option = page.locator("ha-list-item-option").filter(has_text=BACKUP).first
+            await option.click(timeout=10000)
+        except Exception:
+            visible = await page.locator("*").evaluate_all("""els => els
+              .filter(el => el.checkVisibility?.() && el.textContent?.trim())
+              .map(el => `${el.tagName}:${el.textContent.trim()}`).slice(-80)
+            """)
+            print(f"Entity picker view {visible}", flush=True)
+            raise
+        await page.get_by_label("I verified this source measures the same input and scope").check()
+        await page.get_by_role("button", name="Preview backup source").click()
+        await page.get_by_text("Existing sensor will be updated", exact=False).wait_for(
+            timeout=15000
+        )
+        await (
+            page.locator(".sensor-preview")
+            .filter(has_text="sensor.ede_sm_custom_dquick_uprobe")
+            .wait_for()
+        )
+        await page.get_by_role("button", name="Save backup source").click()
+        await wait_for(
+            lambda: (
+                (entry := hass.config_entries.async_get_entry(entry_id)) is not None
+                and entry.state.value == "loaded"
+                and len(entry.options.get("document", {}).get("source_mappings", [])) == 2
+            ),
+            "rendered backup save and config-entry reload",
+        )
+        await page.goto(f"{url}/ede-{entry_id.lower()}")
+        await page.get_by_role("heading", name="Environmental Decision Engine").wait_for(
+            timeout=15000
+        )
+        await page.get_by_role("button", name="Input mappings", exact=True).click()
+        await page.get_by_text("Backup source 1", exact=False).wait_for(timeout=15000)
+        print(
+            "Verified rendered existing-input source order, second-source preview and save",
+            flush=True,
+        )
+        await context.close()
+        await browser.close()
 
 
 async def render(url: str, port: int, token: str, entry_id: str, user_id: str) -> None:
@@ -495,6 +687,43 @@ async def render(url: str, port: int, token: str, entry_id: str, user_id: str) -
             raise
         print(
             "Verified rendered desktop panel and ordinary dashboard entity consumption", flush=True
+        )
+        await page.goto(f"{url}/config/automation/edit/new")
+        try:
+            await page.get_by_text("New automation", exact=False).first.wait_for(timeout=15000)
+        except Exception:
+            view = await page.locator("*").evaluate_all("""els => els
+              .filter(el => el.checkVisibility?.() && el.textContent?.trim())
+              .map(el => `${el.tagName}:${el.textContent.trim()}`).slice(-120)
+            """)
+            print(f"Automation editor view {page.url}, {view}", flush=True)
+            raise
+        await page.get_by_text("Add trigger", exact=True).click()
+        await page.wait_for_timeout(500)
+        await page.get_by_text("Entities", exact=True).last.click()
+        await page.wait_for_timeout(500)
+        await page.get_by_text("Sensor", exact=True).last.click()
+        await page.wait_for_timeout(500)
+        await page.get_by_text("EDE SM \N{EN DASH} Canopy", exact=True).last.click()
+        await page.locator("ha-list-item-button").filter(has_text="State changed").first.click()
+        try:
+            await (
+                page.locator("ha-automation-row")
+                .filter(has_text="EDE SM \N{EN DASH} Canopy")
+                .wait_for(timeout=15000)
+            )
+        except Exception:
+            controls = await page.locator("ha-automation-row").all_inner_texts()
+            visible = await page.locator("*").evaluate_all("""els => els
+              .filter(el => el.checkVisibility?.() && el.textContent?.trim())
+              .map(el => `${el.tagName}:${el.textContent.trim()}`).slice(-120)
+            """)
+            print(f"Automation selection controls {controls}; view {visible}", flush=True)
+            raise
+        print(
+            "Verified the resolved EDE sensor can be selected in the rendered visual "
+            "automation editor",
+            flush=True,
         )
         await context.close()
         await browser.close()

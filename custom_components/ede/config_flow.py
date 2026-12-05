@@ -1,6 +1,6 @@
 """Native onboarding, reconfiguration and entity-picker-based quick mapping."""
 
-from typing import Any, cast
+from typing import Any
 
 import probatio
 from homeassistant.config_entries import (
@@ -11,13 +11,13 @@ from homeassistant.config_entries import (
     OptionsFlowWithReload,
 )
 from homeassistant.core import callback
-from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import selector
 
 from .core.contracts import DataType
 from .core.errors import ContractError
 from .core.incidents import Severity
-from .panel import _preview
+from .mapping import add_source_mapping
+from .panel import _preview, panel_path
 from .runtime import (
     CONF_DOCUMENT,
     CONF_LOCAL_NOTIFICATIONS,
@@ -35,10 +35,20 @@ _TITLE_FORM = probatio.Schema({probatio.Optional("name", default=_TITLE): str})
 
 class EDEConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 1
+    MINOR_VERSION = 2
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None and (title := user_input["name"].strip()):
-            return self.async_create_entry(title=title, data={})
+            return self.async_create_entry(
+                title=title,
+                data={},
+                description=(
+                    "EDE is ready. Open **EDE** in the Home Assistant sidebar to configure "
+                    "logical inputs and backup sources. If the sidebar item is not visible, "
+                    "refresh Home Assistant, then open **Settings → Devices & services → EDE → "
+                    "Configure**."
+                ),
+            )
         return self.async_show_form(
             step_id="user",
             data_schema=_TITLE_FORM,
@@ -65,7 +75,11 @@ class EDEConfigFlow(ConfigFlow, domain=DOMAIN):
 
 class EDEOptionsFlow(OptionsFlowWithReload):
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        return self.async_show_menu(step_id="init", menu_options=["mapping", "notifications"])
+        return self.async_show_menu(
+            step_id="init",
+            menu_options=["mapping", "notifications"],
+            description_placeholders={"panel_url": f"/{panel_path(self.config_entry.entry_id)}"},
+        )
 
     async def async_step_notifications(
         self, user_input: dict[str, Any] | None = None
@@ -102,7 +116,7 @@ class EDEOptionsFlow(OptionsFlowWithReload):
         current = configuration(self.config_entry)
         if user_input is not None:
             try:
-                candidate = self._map_entity(user_input)
+                candidate = add_source_mapping(self.hass, current.to_dict(), user_input)
                 validated, _, _ = _preview(self.hass, self.config_entry, current, candidate)
             except (ContractError, ValueError) as err:
                 errors["base"] = "invalid_mapping"
@@ -156,55 +170,3 @@ class EDEOptionsFlow(OptionsFlowWithReload):
                 user_input,
             ),
         )
-
-    def _map_entity(self, data: dict[str, Any]) -> dict[str, object]:
-        entry = self.config_entry
-        document = configuration(entry).to_dict()
-        inputs = cast(list[dict[str, object]], document["logical_inputs"])
-        sources = cast(list[dict[str, object]], document["source_mappings"])
-        identifier = data["logical_input"].strip()
-        if "." not in identifier:
-            identifier = f"custom.{identifier}"
-        entity_id = data["entity"]
-        registered = er.async_get(self.hass).async_get(entity_id)
-        selected = next((item for item in inputs if item["identifier"] == identifier), None)
-        if selected is None:
-            inputs.append(
-                {
-                    "identifier": identifier,
-                    "display_name": (data.get("display_name") or identifier).strip(),
-                    "domain": "custom",
-                    "data_type": data["data_type"],
-                    "unit": data.get("unit"),
-                    "measurement_semantics": identifier,
-                    "measurement_scope": data["measurement_scope"].strip(),
-                    "allowed_values": [
-                        item.strip()
-                        for item in data.get("allowed_values", "").split(",")
-                        if item.strip()
-                    ],
-                }
-            )
-        role, object_id = entity_id.split(".", 1)
-        provider = f"{role}.entity_{object_id}"
-        sources.append(
-            {
-                "identifier": f"{identifier}.{provider}",
-                "logical_input_id": identifier,
-                "physical_source_id": provider,
-                "integration_domain": registered.platform if registered else role,
-                "entity_id": entity_id,
-                "registry_id": registered.id if registered else None,
-                "entity_attribute": data.get("entity_attribute"),
-                "timestamp_attribute": data.get("timestamp_attribute"),
-                "data_type": data["data_type"],
-                "source_unit": data.get("source_unit"),
-                "measurement_boundary": data["measurement_scope"].strip(),
-                "priority": data["priority"],
-                "freshness_seconds": data["freshness"],
-                "expected_update_interval_seconds": data.get("cadence"),
-                "recovery_observations": data["recovery"],
-                "semantically_verified": data["verified"],
-            }
-        )
-        return document

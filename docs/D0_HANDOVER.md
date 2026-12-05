@@ -1,9 +1,9 @@
 # D0 monitoring pilot handover
 
-Development starts from `6fbc3076bc49bc1b5093fd3dee14f0bd4adc8209` on
-`codex/milestone-d0-monitoring-pilot`. The clean Milestone C checkout reproduced 149 tests and
-94.43% portable branch coverage. The release builder identifies the exact committed artifact
-source. The intended tag is `v0.1.0-alpha.1`.
+Alpha.1 is the released upgrade baseline. Alpha.2 development starts from clean public-history
+commit `c69f933` on `codex/v0.1.0-alpha.2`. The release builder identifies the exact committed
+artifact source. The intended version is `v0.1.0-alpha.2`; no tag or release is part of the
+review-branch stage.
 
 The canonical standards were read at `5faed7071591717ad4d2f2be0f66c9c3aeb7682b` from
 default branch `main`. Relevant references covered capabilities, integrations, entities,
@@ -15,12 +15,12 @@ was open. The owner's managed-installation preference applies.
 | Area | Implemented or evidenced locally | Remaining acceptance |
 | --- | --- | --- |
 | Native runtime | Empty entry, native quick-add form, config reload, sensor and binary sensor, scoped report listeners, registry binding and local events | Extended multiple-instance, registry and unload stress tests |
-| Assurance | Silent expiry, equal-value fallback, distinct unchanged reports for recovery, separate request evidence and SQLite history. Recorder stored both source provenances at the same value | Sustained load, long-term statistics, baseline Recorder activity and Energy eligibility |
+| Assurance | Silent expiry, equal-value fallback, distinct unchanged reports for recovery, separate request evidence and SQLite history. Recorder stored both source provenances at the same value. Eligible temperature migration produced native short-term and hourly statistics | Sustained load, baseline Recorder activity and Energy eligibility |
 | Configuration | Admin field editing, cached preview, private v1 backup, staged import, previous revision and retained publication semantics | Refined native attribute and priority editing, broader external dependency validation, concurrent activation tests |
 | Incidents | Local `ede_incident` dispatch, persisted attempt evidence, HA persistent notification verified through its native API, and acknowledgement | Rendered notification receipt, external destinations and scheduled maintenance UI |
 | Diagnostics | Native summary, redacted text/JSON, local copy control and unavailable rule context | Browser clipboard and native diagnostic download acceptance |
 | Simulation | Separate in-memory monitor, exact mapping, bounded expiry, cancellation and audit | Isolated acceptance of every fault kind, event timing and restart scenario |
-| Frontend | Packaged admin panel rendered at mobile and desktop widths. A native dashboard rendered the EDE Source Manager name | Dark theme, keyboard, picker search and automation editor acceptance |
+| Frontend | Packaged admin panel rendered at mobile and desktop widths. Devices & Services onboarding, same-input fallback preview/save, a dashboard and visual automation trigger selection passed in the isolated browser | Dark theme, keyboard and broader accessibility acceptance |
 | Distribution | Commit-sourced ZIPs, checksums, brand icon, metadata and staged CI | Observed remote CI, listing validation, actual Marketplace prerelease install, update and rollback |
 
 The fixture uses Windows Python 3.14.2, Core 2026.12.0 and frontend 20261125.4 with
@@ -53,8 +53,8 @@ acceptance, mypy against Core types and its own dependency audit.
 | Command | Result |
 | --- | --- |
 | `python -m ruff format --check .` and `python -m ruff check .` | Passed, Ruff 0.14.8 |
-| `python -m mypy --follow-imports=silent` | Passed, strict mypy 1.18.2 against the installed Core dependencies |
-| `python -m pytest -q` | 151 passed, 94.39% branch-aware portable coverage. Pytest 9.0.3, pytest-cov 7.0.0, coverage 7.18.0 and jsonschema 4.26.0 |
+| `python -m mypy --strict custom_components/ede scripts/accept_upgrade.py` | Passed, 38 source files against the installed Core dependencies |
+| `python -m pytest` | 158 passed, 94.39% branch-aware portable coverage. Pytest 9.0.3, pytest-cov 7.0.0, coverage 7.18.0 and jsonschema 4.26.0 |
 | `python scripts/check_core_boundary.py` | Passed for 22 files |
 | `node --check custom_components/ede/frontend/ede-panel.js` | Passed, Node 24.19.0 |
 | `python -m build --outdir dist/d0-python` and `python -m pip check` | Wheel and sdist built with build 1.3.0. Both venvs passed dependency consistency |
@@ -72,15 +72,12 @@ open.
 
 ## Publication gates
 
-Stage 2 uses the private `Marc-dApice/environmental-decision-engine` repository. Only the
-reviewed release branch is in scope for private staging. Earlier commits retain their authors
-and ancestry. See [licensing and third-party material](LICENSE_OPTIONS.md).
-
-The current tree redacts a workstation path that remains in the history of
-`docs/PROJECT_STATUS.md`. Keep the repository private while the owner decides whether to
-approve disclosure of that specific path or authorise a clean public history. Review remote
-CI before prerelease approval. Marketplace cannot retrieve private repositories. See the
-[owner pilot plan](../PILOT_TEST_PLAN.md).
+The owner approved a clean public history for
+`Marc-dApice/environmental-decision-engine`. Alpha.2 authority is limited to pushing the exact
+tested commit to a dedicated review branch with no force push, merge, tag or release. Remote
+identity, audience, diff, artifacts and CI must be verified before the named sandbox install.
+Marketplace download and a published prerelease remain later gates. See the
+[owner pilot plan](../PILOT_TEST_PLAN.md) and [licensing record](LICENSE_OPTIONS.md).
 
 The isolated and portable checks support a reusable standards example that separates
 observation-delivery opportunities, telemetry requests and monitored coverage. The current

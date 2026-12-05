@@ -19,5 +19,8 @@ EDE surfaces the storage error instead of silently starting a replacement databa
 3. Verify configured inputs, entity IDs, recent history, incidents and genuine new reports.
 
 Marketplace's **Install another version** is for selecting an available version during
-installation. The first published alpha will provide a single release for that workflow.
-The panel can independently preview and restore the previous mapping revision.
+installation. Alpha.2 advances the config-entry minor version. An in-place runtime downgrade
+to alpha.1 is not an accepted rollback path; restore the complete pre-upgrade backup so the
+runtime, config entry, registry and Recorder database remain a matched set. The panel can
+independently preview and restore the previous mapping revision, but that is not a software
+rollback.

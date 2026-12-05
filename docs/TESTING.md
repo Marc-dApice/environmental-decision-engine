@@ -42,12 +42,19 @@ The Windows test environment uses `tzdata` for portable IANA timezone fixtures.
 In a separate Python 3.14.2+ environment install `homeassistant==2026.12.0`,
 `home-assistant-frontend==20261125.4` and `playwright==1.65.3`. Install Chromium with
 `python -m playwright install chromium`. Build with `python scripts/build_release.py`;
-run `python scripts/accept_ha.py dist/d0/ede.zip --browser`. The harness extracts the actual
+run `python scripts/accept_ha.py dist/releases/v0.1.0-alpha.2/ede.zip --browser`. The harness extracts the actual
 distribution into a fresh Core configuration directory. It enables the required Core
 components, uses synthetic state and accounts, and denies non-loopback requests. Python
 screens lifecycle and state evidence; Chromium verifies rendered panel behaviour.
 
-Exact-device, full automation editor and Recorder/statistics acceptance, remote CI,
-Marketplace installation, upgrade and rollback have separate gates. See [D0 handover]
-(D0_HANDOVER.md) for the observed evidence and remaining cases.
+Run `python scripts/accept_upgrade.py <released-alpha.1-ede.zip> <candidate-ede.zip>` to create
+alpha.1 configuration, customize its registry identity and seed Recorder history before loading
+the candidate in a separate interpreter. The harness checks migration, preserved identity and
+history, then queues Recorder's native statistics compiler and requires short-term and hourly
+temperature rows.
+
+The alpha.2 browser path also creates the integration through Devices & Services, follows the
+sidebar workflow, adds a fallback to the same input, previews and saves it, and selects the
+resolved entity in the visual automation trigger editor. Remote CI, actual Marketplace download,
+household use and in-place rollback remain separate gates. See [D0 handover](D0_HANDOVER.md).
 
