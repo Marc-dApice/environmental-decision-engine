@@ -3,7 +3,9 @@
 Alpha.1 is the released upgrade baseline. Alpha.2 development starts from clean public-history
 commit `c69f933` on `codex/v0.1.0-alpha.2`. The release builder identifies the exact committed
 artifact source. The intended version is `v0.1.0-alpha.2`; no tag or release is part of the
-review-branch stage.
+review-branch stage. The corrective review branch adds a minor-v3 migration for the exact legacy
+`custom.external_temprature` contract after sandbox evidence showed the initial minor-v2 migration
+did not recognise its preserved misspelling.
 
 The canonical standards were read at `5faed7071591717ad4d2f2be0f66c9c3aeb7682b` from
 default branch `main`. Relevant references covered capabilities, integrations, entities,
@@ -53,8 +55,8 @@ acceptance, mypy against Core types and its own dependency audit.
 | Command | Result |
 | --- | --- |
 | `python -m ruff format --check .` and `python -m ruff check .` | Passed, Ruff 0.14.8 |
-| `python -m mypy --strict custom_components/ede scripts/accept_upgrade.py` | Passed, 38 source files against the installed Core dependencies |
-| `python -m pytest` | 158 passed, 94.39% branch-aware portable coverage. Pytest 9.0.3, pytest-cov 7.0.0, coverage 7.18.0 and jsonschema 4.26.0 |
+| `python -m mypy` | Passed, 51 source files against the installed Core dependencies |
+| `python -m pytest` | 167 passed, 94.39% branch-aware portable coverage. Pytest 9.0.3, pytest-cov 7.0.0, coverage 7.18.0 and jsonschema 4.26.0 |
 | `python scripts/check_core_boundary.py` | Passed for 22 files |
 | `node --check custom_components/ede/frontend/ede-panel.js` | Passed, Node 24.19.0 |
 | `python -m build --outdir dist/d0-python` and `python -m pip check` | Wheel and sdist built with build 1.3.0. Both venvs passed dependency consistency |
@@ -62,6 +64,7 @@ acceptance, mypy against Core types and its own dependency audit.
 | `gitleaks git --log-opts=--all --redact --no-banner .` and `gitleaks dir --max-archive-depth 1 --redact --no-banner dist/d0` | Gitleaks 8.30.1 reported no leaks in reachable history or release assets |
 | `python scripts/build_release.py --output dist/d0` and the same command with `--output dist/d0-repeat` | Repeated ZIPs match. Each archive is re-opened and its members are matched to the committed tree |
 | `python scripts/accept_ha.py dist/d0/ede.zip --browser` | Passed Core 2026.12.0 and Playwright 1.65.3 Chromium. The Windows test host logged a transient connection reset during browser navigation. Assertions passed |
+| `python scripts/accept_upgrade.py <alpha.1.zip> <candidate.zip> --unpatched-alpha2-package <initial-alpha.2.zip>` | Passed direct alpha.1 and initial minor-v2 alpha.2 upgrade paths. Each retained the exact legacy identity and Recorder rows, then produced 12 short-term and one hourly native statistics row |
 
 The controlled primary delivered 1 of 3 expected opportunities. The backup kept the logical
 input available after its initial reports. The history denominator includes a brief startup

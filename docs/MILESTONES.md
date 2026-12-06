@@ -68,7 +68,9 @@ Status: **in progress**. `v0.1.0-alpha.1` established the released upgrade basel
 `v0.1.0-alpha.2` candidate adds discoverable setup, a same-input fallback workflow and eligible
 temperature statistics. Working-package Core 2026.12.0 acceptance covers rendered onboarding,
 source ordering, fallback preview/save, state selection, expiry, failover, restoration,
-all-unavailable behaviour, restart and alpha.1 identity/history migration. Exact committed
+all-unavailable behaviour, restart and alpha.1 identity/history migration. A corrective minor-v3
+migration also covers the preserved `custom.external_temprature` contract from both released
+alpha.1 and the initial minor-v2 alpha.2 build without changing entity identity or history. Exact committed
 package, review-branch, sandbox and Marketplace gates remain distinct. See the
 [D0 handover](D0_HANDOVER.md).
 

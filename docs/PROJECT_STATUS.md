@@ -1,15 +1,20 @@
 # Project status and continuation record
 
-Last updated 2026-12-05 (Australia/Sydney).
+Last updated 2026-12-06 (Australia/Sydney).
 
 ## Milestone D0 monitoring pilot
 
-The clean public-history repository released `v0.1.0-alpha.1`; alpha.2 development continues on
-`codex/v0.1.0-alpha.2` from `c69f933`. This focused compatibility update makes setup
+The clean public-history repository released `v0.1.0-alpha.1`; alpha.2 review continues on
+`codex/v0.1.0-alpha.2-review` from the original candidate `344309e`. This focused compatibility update makes setup
 discoverable through Devices & Services, adds an existing-input fallback workflow and migrates
 eligible instantaneous temperature outputs to native measurement statistics metadata without
-changing public identity. The last confirmed portable suite before final candidate validation
-contained 158 passing tests; unfinished browser runs are not included in that count.
+changing public identity. The corrected migration advances config entries to minor version 3 so
+both released alpha.1 entries and entries already processed by the initial minor-v2 alpha.2 build
+are reconsidered. The exact legacy `custom.external_temprature` identity qualifies only when its
+numeric output, all enabled source units, descriptive temperature evidence, measurement kind and
+publication metadata are compatible. Rate, total, accumulated, unit-incompatible and explicitly
+conflicting inputs remain unchanged. The portable suite now contains 167 passing tests at 94.39%
+branch-aware coverage.
 
 The canonical default `main` resolved live to
 `5faed7071591717ad4d2f2be0f66c9c3aeb7682b`. The capabilities, integrations, entities,
@@ -17,10 +22,11 @@ automation, frontend, security, quality-testing and distribution-release referen
 at that revision. The separate standards handoff is [recorded here](STANDARDS_FEEDBACK_ALPHA2.md)
 and does not gate EDE.
 
-Isolated Core 2026.12.0 acceptance uses the exact released alpha.1 ZIP as its baseline. The
-working alpha.2 package preserved configuration, registry identity, a user-assigned entity ID
-and name, and existing Recorder rows. Recorder then created 12 short-term and one hourly
-statistics row for the eligible temperature entity. The rendered fresh-install path found the
+Isolated Core 2026.12.0 acceptance uses the exact released alpha.1 ZIP as its baseline. Direct
+alpha.1-to-corrected-alpha.2 and alpha.1-to-initial-alpha.2-to-corrected-alpha.2 paths preserved
+the legacy configuration, registry identity, entity ID, unique ID, label, source mappings,
+priorities and existing Recorder rows. Recorder then created 12 short-term and one hourly
+statistics row in each corrected path. The rendered fresh-install path found the
 sidebar, added a second source to the same input, previewed the existing entity and exercised
 failover, all-unavailable, recovery and restart. Exact committed-package validation and the
 authorised review-branch/sandbox gates are recorded in the final alpha.2 test report.

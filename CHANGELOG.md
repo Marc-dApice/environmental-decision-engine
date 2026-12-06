@@ -26,6 +26,10 @@ Assistant compatibility is documented separately.
 
 ### Fixed
 
+- Migrate the preserved `custom.external_temprature` alpha.1 contract from either minor version 1
+  or the initial alpha.2 minor version 2 without renaming the input, entity or registry identity.
+  The corrected minor-v3 migration still requires compatible temperature units and unambiguous
+  descriptive evidence, and does not override conflicting publication metadata.
 - Preserve canonical preview confirmation after normalisation so panel-created fallback sources
   activate without a false confirmation mismatch.
 - Preserve v1 identifiers, explicit publication settings and the existing

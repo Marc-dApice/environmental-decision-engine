@@ -12,6 +12,12 @@ and measurement state class. The alpha.1 migration preserves configuration keys,
 identity, user-assigned names and entity IDs, and existing Recorder history. It does not infer
 metadata for unknown, accumulated or unit-incompatible inputs.
 
+The corrected candidate also migrates the preserved `custom.external_temprature` contract found
+in the released alpha.1 sandbox fixture and in entries already processed by the initial alpha.2
+minor-v2 build. It retains that public misspelling and advances the entry to minor version 3 only
+after compatible output and source units, descriptive temperature evidence and non-conflicting
+publication metadata are established.
+
 The managed package still declares Home Assistant Core 2026.12.0 as its minimum. Isolated
 acceptance uses the exact released alpha.1 ZIP as the upgrade baseline and the exact candidate
 ZIP for fresh-install and browser tests. The distribution includes `ede.zip`, a recovery ZIP,

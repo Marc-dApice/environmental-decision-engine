@@ -47,11 +47,13 @@ distribution into a fresh Core configuration directory. It enables the required 
 components, uses synthetic state and accounts, and denies non-loopback requests. Python
 screens lifecycle and state evidence; Chromium verifies rendered panel behaviour.
 
-Run `python scripts/accept_upgrade.py <released-alpha.1-ede.zip> <candidate-ede.zip>` to create
-alpha.1 configuration, customize its registry identity and seed Recorder history before loading
-the candidate in a separate interpreter. The harness checks migration, preserved identity and
-history, then queues Recorder's native statistics compiler and requires short-term and hourly
-temperature rows.
+Run `python scripts/accept_upgrade.py <released-alpha.1-ede.zip> <candidate-ede.zip>
+--unpatched-alpha2-package <initial-alpha.2-ede.zip>` to exercise both direct alpha.1 migration
+and an entry already advanced to initial alpha.2 minor version 2. The fixture uses the exact
+legacy `custom.external_temprature` logical input and resolved entity ID, seeds Recorder history,
+and loads each package in a separate interpreter. It checks preserved identity, mappings,
+priorities and history, then queues Recorder's native statistics compiler and requires short-term
+and hourly temperature rows. Omit the optional package to run only the direct alpha.1 path.
 
 The alpha.2 browser path also creates the integration through Devices & Services, follows the
 sidebar workflow, adds a fallback to the same input, previews and saves it, and selects the
