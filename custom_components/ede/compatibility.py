@@ -6,6 +6,10 @@ from typing import cast
 from .core.contracts import DataType, MeasurementKind
 
 _TEMPERATURE_UNITS = frozenset({"°C", "°F", "K"})
+_LEGACY_TEMPERATURE_IDENTIFIERS = frozenset({"custom.external_temprature"})
+_AMBIGUOUS_MEASUREMENT_TOKENS = frozenset(
+    {"accumulated", "change", "counter", "cumulative", "delta", "rate", "session", "total"}
+)
 _TOKEN = re.compile(r"[^a-z0-9]+")
 
 
@@ -17,7 +21,17 @@ def enrich_temperature_metadata(document: dict[str, object]) -> set[str]:
     for logical in inputs:
         identifier = str(logical.get("identifier", ""))
         semantics = str(logical.get("measurement_semantics", ""))
-        tokens = set(_TOKEN.split(f"{identifier} {semantics}".lower()))
+        semantic_tokens = set(_TOKEN.split(f"{identifier} {semantics}".lower()))
+        descriptive_tokens = set(
+            _TOKEN.split(
+                f"{logical.get('display_name', '')} {logical.get('measurement_scope', '')}".lower()
+            )
+        )
+        legacy_temperature = (
+            identifier in _LEGACY_TEMPERATURE_IDENTIFIERS
+            and "temperature" in descriptive_tokens
+            and not descriptive_tokens.intersection(_AMBIGUOUS_MEASUREMENT_TOKENS)
+        )
         publication = cast(dict[str, object], logical.get("publication", {}))
         kind = logical.get("measurement_kind", MeasurementKind.UNSPECIFIED.value)
         source_units = {
@@ -30,7 +44,7 @@ def enrich_temperature_metadata(document: dict[str, object]) -> set[str]:
             and logical.get("unit") in _TEMPERATURE_UNITS
             and bool(source_units)
             and source_units <= _TEMPERATURE_UNITS
-            and "temperature" in tokens
+            and ("temperature" in semantic_tokens or legacy_temperature)
             and kind in (MeasurementKind.UNSPECIFIED.value, MeasurementKind.INSTANTANEOUS.value)
             and publication.get("device_class") in (None, "temperature")
             and publication.get("state_class") in (None, "measurement")

@@ -14,10 +14,10 @@ from .runtime import CONF_DOCUMENT, CONF_PREVIOUS, CONF_SIGNATURES
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Migrate alpha.1 entries to the alpha.2 metadata contract."""
+    """Migrate alpha.1 and initial alpha.2 entries to the corrected metadata contract."""
     if entry.version != 1:
         return False
-    if entry.minor_version >= 2:
+    if entry.minor_version >= 3:
         return True
     options = deepcopy(dict(entry.options))
     changed: set[str] = set()
@@ -36,5 +36,5 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             descriptor = describe_input(contract, entry.entry_id)
             if descriptor is not None:
                 signatures[descriptor.unique_id] = asdict(descriptor.signature)
-    hass.config_entries.async_update_entry(entry, options=options, minor_version=2)
+    hass.config_entries.async_update_entry(entry, options=options, minor_version=3)
     return True

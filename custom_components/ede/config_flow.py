@@ -35,7 +35,7 @@ _TITLE_FORM = probatio.Schema({probatio.Optional("name", default=_TITLE): str})
 
 class EDEConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 1
-    MINOR_VERSION = 2
+    MINOR_VERSION = 3
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None and (title := user_input["name"].strip()):

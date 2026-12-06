@@ -34,7 +34,9 @@ from scripts.accept_ha import bootstrap, loopback_only, wait_for  # noqa: E402
 
 PRIMARY = "sensor.synthetic_upgrade_primary"
 BACKUP = "sensor.synthetic_upgrade_backup"
-RENAMED_OUTPUT = "sensor.synthetic_resolved_temperature"
+LOGICAL_INPUT = "custom.external_temprature"
+EXPECTED_OUTPUT = "sensor.ede_sm_custom_dexternal_utemprature"
+EXPECTED_LABEL = "EDE SM \N{EN DASH} Sandbox External Temperature"
 EVIDENCE = "alpha2-upgrade-evidence.json"
 
 
@@ -97,13 +99,13 @@ async def add_mapping(hass: Any, entry: Any, entity: str, priority: int) -> None
     result = await hass.config_entries.options.async_configure(
         form["flow_id"],
         {
-            "logical_input": "outdoor_temperature",
-            "display_name": "Outdoor temperature",
+            "logical_input": "external_temprature",
+            "display_name": "Sandbox External Temperature",
             "entity": entity,
             "data_type": "number",
             "source_unit": "°C",
             "unit": "°C",
-            "measurement_scope": "synthetic garden",
+            "measurement_scope": "sandbox outdoor temperature",
             "priority": priority,
             "freshness": 120,
             "recovery": 1,
@@ -119,7 +121,9 @@ def ede_resolved_entry(registry: Any) -> Any:
     matches = [
         item
         for item in registry.entities.values()
-        if item.platform == "ede" and item.domain == "sensor" and "outdoor" in item.unique_id
+        if item.platform == "ede"
+        and item.domain == "sensor"
+        and item.unique_id.endswith(f":{LOGICAL_INPUT}")
     ]
     assert len(matches) == 1, matches
     return matches[0]
@@ -176,13 +180,15 @@ async def baseline(config: Path, port: int) -> None:
                 [
                     item
                     for item in registry.entities.values()
-                    if item.platform == "ede" and "outdoor" in item.unique_id
+                    if item.platform == "ede" and item.unique_id.endswith(f":{LOGICAL_INPUT}")
                 ]
             ),
             "alpha.1 resolved entity registration",
         )
         resolved = ede_resolved_entry(registry)
         original_entity_id = resolved.entity_id
+        assert original_entity_id == EXPECTED_OUTPUT
+        assert resolved.original_name == EXPECTED_LABEL
         hass.states.async_set(
             PRIMARY,
             "20",
@@ -202,16 +208,6 @@ async def baseline(config: Path, port: int) -> None:
         assert alpha1_state is not None
         assert "device_class" not in alpha1_state.attributes
         assert "state_class" not in alpha1_state.attributes
-        renamed = registry.async_update_entity(
-            original_entity_id,
-            new_entity_id=RENAMED_OUTPUT,
-            name="Synthetic resolved temperature",
-        )
-        assert renamed.id == resolved.id
-        await wait_for(
-            lambda: hass.states.get(RENAMED_OUTPUT) is not None,
-            "alpha.1 customised entity ID",
-        )
         for value in ("20.5", "21", "21.5"):
             hass.states.async_set(
                 PRIMARY,
@@ -220,7 +216,7 @@ async def baseline(config: Path, port: int) -> None:
                 force_update=True,
             )
             await asyncio.sleep(0.12)
-        rows = await history(hass, RENAMED_OUTPUT, started)
+        rows = await history(hass, EXPECTED_OUTPUT, started)
         assert len(rows) >= 3, rows
         document = entry.options["document"]
         assert len(document["source_mappings"]) == 2
@@ -229,8 +225,9 @@ async def baseline(config: Path, port: int) -> None:
             "entry_id": entry.entry_id,
             "registry_id": resolved.id,
             "unique_id": resolved.unique_id,
-            "entity_id": RENAMED_OUTPUT,
-            "name": "Synthetic resolved temperature",
+            "entity_id": EXPECTED_OUTPUT,
+            "name": resolved.name,
+            "original_name": resolved.original_name,
             "document": document,
             "history_start": started.isoformat(),
             "history_count": len(rows),
@@ -242,6 +239,62 @@ async def baseline(config: Path, port: int) -> None:
         assert Path(module.__file__).is_relative_to(config), module.__file__
         print(
             "Verified released alpha.1 lacks temperature statistics metadata while retaining "
+            f"{len(rows)} Recorder rows",
+            flush=True,
+        )
+    finally:
+        await hass.async_stop()
+
+
+async def initial_alpha2(config: Path, port: int) -> None:
+    """Verify the initial alpha.2 migrates to minor v2 without fixing the legacy typo."""
+    sys.path.insert(0, str(config))
+    evidence = json.loads((config / EVIDENCE).read_text(encoding="utf-8"))
+    hass = await bootstrap(config, port)
+    try:
+        entry = hass.config_entries.async_get_entry(evidence["entry_id"])
+        assert entry is not None
+        await wait_for(lambda: entry.state.value == "loaded", "initial alpha.2 entry loaded")
+        assert entry.minor_version == 2
+        logical = entry.options["document"]["logical_inputs"][0]
+        assert logical["identifier"] == LOGICAL_INPUT
+        assert logical.get("measurement_kind", "unspecified") == "unspecified"
+        assert logical["publication"]["device_class"] is None
+        assert logical["publication"]["state_class"] is None
+        registry = er.async_get(hass)
+        resolved = registry.async_get(evidence["registry_id"])
+        assert resolved is not None
+        assert resolved.entity_id == EXPECTED_OUTPUT
+        assert resolved.unique_id == evidence["unique_id"]
+        assert resolved.original_name == EXPECTED_LABEL
+        hass.states.async_set(
+            PRIMARY,
+            "21.75",
+            {"device_class": "temperature", "unit_of_measurement": "°C"},
+        )
+        hass.states.async_set(
+            BACKUP,
+            "19",
+            {"device_class": "temperature", "unit_of_measurement": "°C"},
+        )
+        await wait_for(
+            lambda: (state := hass.states.get(EXPECTED_OUTPUT)) is not None
+            and state.state == "21.75",
+            "initial alpha.2 restored observation",
+        )
+        state = hass.states.get(EXPECTED_OUTPUT)
+        assert state is not None
+        assert "device_class" not in state.attributes
+        assert "state_class" not in state.attributes
+        rows = await history(
+            hass, EXPECTED_OUTPUT, datetime.fromisoformat(evidence["history_start"])
+        )
+        assert len(rows) >= evidence["history_count"]
+        evidence["initial_alpha2_minor_version"] = entry.minor_version
+        evidence["initial_alpha2_history_count"] = len(rows)
+        (config / EVIDENCE).write_text(json.dumps(evidence, indent=2), encoding="utf-8")
+        print(
+            "Verified the initial alpha.2 minor-v2 gap while preserving legacy identity and "
             f"{len(rows)} Recorder rows",
             flush=True,
         )
@@ -319,10 +372,12 @@ async def upgraded(config: Path, port: int) -> None:
         entry = hass.config_entries.async_get_entry(evidence["entry_id"])
         assert entry is not None
         await wait_for(lambda: entry.state.value == "loaded", "alpha.2 upgraded entry loaded")
-        assert entry.minor_version == 2
+        assert entry.minor_version == 3
         document = entry.options["document"]
         assert len(document["logical_inputs"]) == 1
         logical = document["logical_inputs"][0]
+        assert logical["identifier"] == LOGICAL_INPUT
+        assert logical["measurement_semantics"] == LOGICAL_INPUT
         assert logical["measurement_kind"] == "instantaneous"
         assert logical["publication"]["device_class"] == "temperature"
         assert logical["publication"]["state_class"] == "measurement"
@@ -334,6 +389,7 @@ async def upgraded(config: Path, port: int) -> None:
         assert resolved.entity_id == evidence["entity_id"]
         assert resolved.unique_id == evidence["unique_id"]
         assert resolved.name == evidence["name"]
+        assert resolved.original_name == evidence["original_name"]
         hass.states.async_set(
             PRIMARY,
             "22",
@@ -345,20 +401,20 @@ async def upgraded(config: Path, port: int) -> None:
             {"device_class": "temperature", "unit_of_measurement": "°C"},
         )
         await wait_for(
-            lambda: (state := hass.states.get(RENAMED_OUTPUT)) is not None
+            lambda: (state := hass.states.get(EXPECTED_OUTPUT)) is not None
             and state.state == "22.0",
             "alpha.2 restored resolved observation",
         )
-        upgraded_state = hass.states.get(RENAMED_OUTPUT)
+        upgraded_state = hass.states.get(EXPECTED_OUTPUT)
         assert upgraded_state is not None
         assert upgraded_state.attributes["device_class"] == "temperature"
         assert upgraded_state.attributes["state_class"] == "measurement"
         assert upgraded_state.attributes["unit_of_measurement"] == "°C"
         rows = await history(
-            hass, RENAMED_OUTPUT, datetime.fromisoformat(evidence["history_start"])
+            hass, EXPECTED_OUTPUT, datetime.fromisoformat(evidence["history_start"])
         )
         assert len(rows) >= evidence["history_count"], (len(rows), evidence["history_count"])
-        short_count, hourly_count = await produce_statistics(hass, RENAMED_OUTPUT)
+        short_count, hourly_count = await produce_statistics(hass, EXPECTED_OUTPUT)
         hass.states.async_set(
             PRIMARY,
             "22.5",
@@ -377,9 +433,12 @@ async def upgraded(config: Path, port: int) -> None:
         await hass.async_stop()
 
 
-def orchestrate(baseline_package: Path, candidate_package: Path) -> None:
-    """Run upgrade phases in separate interpreters to avoid module reuse."""
-    print(f"Home Assistant Core {__version__}", flush=True)
+def run_scenario(
+    baseline_package: Path,
+    candidate_package: Path,
+    intermediate_package: Path | None,
+) -> None:
+    """Run one persistent upgrade path in separate interpreters."""
     with tempfile.TemporaryDirectory(prefix="ede-upgrade-") as temp:
         config = Path(temp)
         onboarding(config)
@@ -397,6 +456,22 @@ def orchestrate(baseline_package: Path, candidate_package: Path) -> None:
         ]
         subprocess.run(command, check=True)
         remove_integration(config)
+        if intermediate_package is not None:
+            extract_distribution(intermediate_package, config)
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(Path(__file__).resolve()),
+                    "--phase",
+                    "intermediate",
+                    "--config",
+                    str(config),
+                    "--port",
+                    str(port),
+                ],
+                check=True,
+            )
+            remove_integration(config)
         extract_distribution(candidate_package, config)
         subprocess.run(
             [
@@ -413,11 +488,25 @@ def orchestrate(baseline_package: Path, candidate_package: Path) -> None:
         )
 
 
+def orchestrate(
+    baseline_package: Path,
+    candidate_package: Path,
+    unpatched_alpha2_package: Path | None,
+) -> None:
+    """Verify direct alpha.1 and, when supplied, initial-alpha.2 upgrade paths."""
+    print(f"Home Assistant Core {__version__}", flush=True)
+    run_scenario(baseline_package, candidate_package, None)
+    if unpatched_alpha2_package is not None:
+        run_scenario(baseline_package, candidate_package, unpatched_alpha2_package)
+
+
 async def run_phase(phase: str, config: Path, port: int) -> None:
     """Run one isolated interpreter phase."""
     sys.addaudithook(loopback_only)
     if phase == "baseline":
         await baseline(config, port)
+    elif phase == "intermediate":
+        await initial_alpha2(config, port)
     else:
         await upgraded(config, port)
 
@@ -426,7 +515,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline_package", nargs="?", type=Path)
     parser.add_argument("candidate_package", nargs="?", type=Path)
-    parser.add_argument("--phase", choices=("baseline", "upgrade"))
+    parser.add_argument("--unpatched-alpha2-package", type=Path)
+    parser.add_argument("--phase", choices=("baseline", "intermediate", "upgrade"))
     parser.add_argument("--config", type=Path)
     parser.add_argument("--port", type=int)
     arguments = parser.parse_args()
@@ -436,4 +526,10 @@ if __name__ == "__main__":
     else:
         assert arguments.baseline_package is not None
         assert arguments.candidate_package is not None
-        orchestrate(arguments.baseline_package.resolve(), arguments.candidate_package.resolve())
+        orchestrate(
+            arguments.baseline_package.resolve(),
+            arguments.candidate_package.resolve(),
+            arguments.unpatched_alpha2_package.resolve()
+            if arguments.unpatched_alpha2_package is not None
+            else None,
+        )
