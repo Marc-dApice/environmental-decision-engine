@@ -117,3 +117,9 @@ to `integrations.md` or `quality-testing.md` explaining why observation slots, u
 request attempts and monitored coverage need separate denominators. The canonical tree
 was reviewed read-only.
 
+
+## Alpha.4 release candidate
+
+Recover the sandbox-verified runtime over the published alpha.2 baseline. The candidate adds readable new sensor IDs, inline preview, and an opt-in synthetic lab. Live production telemetry and physical control are outside this package. Sandbox Marketplace upgrade and rollback are separate acceptance gates.
+
+Standards: b98a2455a2c4335e93c36ec255d4f883eee20a91.

@@ -5,7 +5,7 @@ import json
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import probatio
 from homeassistant.components import frontend, panel_custom, websocket_api
@@ -18,6 +18,7 @@ from homeassistant.helpers import entity_registry as er
 from . import EDE_VERSION
 from .core.configuration import EDEConfiguration, load_configuration
 from .core.errors import ContractError
+from .core.identifiers import validate_dotted_identifier
 from .mapping import add_source_mapping
 from .runtime import (
     CONF_DOCUMENT,
@@ -30,10 +31,13 @@ from .runtime import (
     retained_publication,
     runtime_for,
 )
+from .synthetic_lab import SyntheticLab
 
 _ASSET = f"/ede-assets/{EDE_VERSION}/ede-panel.js"
 _LIMIT = 256_000
 _DATA = "ede_panel_setup"
+_LAB_MARKER = ".ede-enable-synthetic-sandbox-lab"
+_LAB = "ede_synthetic_sandbox_lab"
 
 
 def panel_path(entry_id: str) -> str:
@@ -44,6 +48,8 @@ async def register_panel(hass: HomeAssistant, entry_id: str) -> None:
     setup_lock = hass.data.setdefault(_DATA, asyncio.Lock())
     async with setup_lock:
         if not hass.data.get("ede_panel_registered"):
+            if await hass.async_add_executor_job(Path(hass.config.path(_LAB_MARKER)).is_file):
+                hass.data[_LAB] = SyntheticLab()
             await hass.http.async_register_static_paths(
                 [
                     StaticPathConfig(
@@ -119,10 +125,13 @@ def _preview(
     return candidate, digest, details
 
 
-async def _activate(hass: HomeAssistant, entry: ConfigEntry, document: EDEConfiguration) -> None:
+async def _activate(
+    hass: HomeAssistant, entry: ConfigEntry, document: EDEConfiguration, *, restoring: bool
+) -> None:
     options = dict(entry.options)
     previous = runtime_for(entry).document.to_dict()
     signatures = retained_publication(hass, entry, document)
+    reserved = [] if restoring else _reserve_new_outputs(hass, entry, document)
     hass.config_entries.async_update_entry(
         entry,
         options={
@@ -135,6 +144,8 @@ async def _activate(hass: HomeAssistant, entry: ConfigEntry, document: EDEConfig
     if await hass.config_entries.async_reload(entry.entry_id):
         return
     hass.config_entries.async_update_entry(entry, options=options)
+    for entity_id in reserved:
+        er.async_get(hass).async_remove(entity_id)
     recovered = await hass.config_entries.async_reload(entry.entry_id)
     raise ValueError(
         "Activation failed; "
@@ -144,6 +155,41 @@ async def _activate(hass: HomeAssistant, entry: ConfigEntry, document: EDEConfig
             else "review Home Assistant integration logs"
         )
     )
+
+
+def _reserve_new_outputs(
+    hass: HomeAssistant, entry: ConfigEntry, document: EDEConfiguration
+) -> list[str]:
+    current_ids = {item.identifier for item in runtime_for(entry).document.logical_inputs}
+    explicit_ids = {
+        item.identifier: item.publication.suggested_entity_id
+        for item in document.logical_inputs
+        if item.identifier not in current_ids and item.publication.suggested_entity_id
+    }
+    registry = er.async_get(hass)
+    reserved: list[str] = []
+    try:
+        for desc in describe_configuration(hass, entry, document):
+            target = explicit_ids.get(desc.logical_input)
+            if desc.owner.value != "source_manager" or not target:
+                continue
+            domain, object_id = target.split(".", 1)
+            existing = registry.async_get_entity_id(domain, DOMAIN, desc.unique_id)
+            if existing == target:
+                continue
+            if existing or registry.async_get_available_entity_id(domain, object_id) != target:
+                raise ValueError("The previewed entity ID is no longer available. Preview again.")
+            record = registry.async_get_or_create(
+                domain, DOMAIN, desc.unique_id, suggested_object_id=object_id, config_entry=entry
+            )
+            reserved.append(record.entity_id)
+            if record.entity_id != target:
+                raise ValueError("The previewed entity ID is no longer available. Preview again.")
+    except Exception:
+        for entity_id in reserved:
+            registry.async_remove(entity_id)
+        raise
+    return reserved
 
 
 @websocket_api.websocket_command(
@@ -160,10 +206,12 @@ async def _activate(hass: HomeAssistant, entry: ConfigEntry, document: EDEConfig
                 "restore",
                 "preview_source",
                 "preview_add_source",
+                "preview_add_input",
                 "diagnostic",
                 "acknowledge",
                 "simulate",
                 "simulation_status",
+                "synthetic_lab",
                 "cancel_simulation",
                 "pause_source",
             )
@@ -173,9 +221,13 @@ async def _activate(hass: HomeAssistant, entry: ConfigEntry, document: EDEConfig
         probatio.Optional("identifier"): str,
         probatio.Optional("human"): bool,
         probatio.Optional("fault"): str,
+        probatio.Optional("lab_action"): str,
         probatio.Optional("seconds"): int,
         probatio.Optional("paused"): bool,
         probatio.Optional("logical_input"): str,
+        probatio.Optional("display_name"): str,
+        probatio.Optional("unit"): str,
+        probatio.Optional("backup"): str,
         probatio.Optional("entity"): str,
         probatio.Optional("entity_attribute"): str,
         probatio.Optional("timestamp_attribute"): str,
@@ -215,6 +267,11 @@ async def websocket_panel(
         elif operation == "pause_source":
             await runtime.pause_source(msg["identifier"], msg["paused"])
             result = None
+        elif operation == "synthetic_lab":
+            lab = hass.data.get(_LAB)
+            if not isinstance(lab, SyntheticLab):
+                raise ValueError("The synthetic lab is disabled")
+            result = lab.apply(msg.get("lab_action", "status"), msg.get("identifier", ""))
         elif operation in ("simulate", "simulation_status", "cancel_simulation"):
             result = await runtime.simulation(
                 operation,
@@ -222,9 +279,60 @@ async def websocket_panel(
                 fault=msg.get("fault", ""),
                 seconds=msg.get("seconds", 0),
             )
+            result["synthetic_lab_enabled"] = isinstance(hass.data.get(_LAB), SyntheticLab)
         elif operation == "preview_source":
             document, _, _ = _preview(hass, entry, runtime.document, msg["document"])
             result = runtime.preview(document, msg["identifier"])
+        elif operation == "preview_add_input":
+            identifier = msg["logical_input"].strip()
+            if "." not in identifier:
+                identifier = f"custom.{identifier}"
+            validate_dotted_identifier(identifier)
+            if any(item.identifier == identifier for item in runtime.document.logical_inputs):
+                raise ValueError("That logical input already exists. Edit it from Inputs.")
+            if not msg["verified"]:
+                raise ValueError("Confirm that the sources measure the specified input.")
+            registry = er.async_get(hass)
+            for entity in (msg["entity"], msg.get("backup")):
+                if entity and (
+                    not entity.startswith("sensor.")
+                    or (hass.states.get(entity) is None and registry.async_get(entity) is None)
+                ):
+                    raise ValueError("Choose an existing sensor entity.")
+            data = {
+                "logical_input": identifier,
+                "display_name": msg["display_name"],
+                "data_type": "number",
+                "unit": msg.get("unit"),
+                "measurement_scope": msg["measurement_scope"],
+                "entity": msg["entity"],
+                "priority": 10,
+                "freshness": msg["freshness"],
+                "recovery": 3,
+                "verified": True,
+            }
+            addition = add_source_mapping(hass, runtime.document.to_dict(), data)
+            if backup := msg.get("backup"):
+                addition = add_source_mapping(
+                    hass,
+                    addition,
+                    {**data, "entity": backup, "priority": 100},
+                    existing_only=True,
+                )
+            # Store the allocated suggestion only on inputs created through this flow.
+            # Existing inputs keep their original descriptor and registry identity.
+            new_input = cast(list[dict[str, Any]], addition["logical_inputs"])[-1]
+            publication: dict[str, Any] = new_input.setdefault("publication", {})
+            reserved_ids = {
+                desc.suggested_entity_id
+                for desc in describe_configuration(hass, entry, runtime.document)
+            }
+            readable = identifier.removeprefix("custom.").replace(".", "_")
+            publication["suggested_entity_id"] = registry.async_get_available_entity_id(
+                "sensor", f"ede_sm_{readable}", reserved_entity_ids=reserved_ids
+            )
+            candidate, _, details = _preview(hass, entry, runtime.document, addition)
+            result = {"document": candidate.to_dict(), "details": details}
         elif operation == "preview_add_source":
             addition = add_source_mapping(
                 hass,
@@ -260,7 +368,7 @@ async def websocket_panel(
                         or configuration(entry).revision != runtime.document.revision
                     ):
                         raise ValueError("Preview the configuration again before activating")
-                    await _activate(hass, entry, candidate)
+                    await _activate(hass, entry, candidate, restoring=restoring)
     except (ContractError, ValueError, KeyError, StopIteration, RecursionError) as err:
         message = (
             str(err)

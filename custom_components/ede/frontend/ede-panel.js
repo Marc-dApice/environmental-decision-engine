@@ -1,5 +1,5 @@
 const TABS = [
-  "Overview", "Input mappings", "Source health", "Resolved entities", "Reliability history",
+  "Overview", "Inputs", "Input mappings", "Source health", "Resolved entities", "Reliability history",
   "Active fallback sources", "Incidents", "Diagnostics", "Settings", "Fault simulation",
 ];
 
@@ -83,6 +83,7 @@ const STYLE = `
   a { color: var(--primary-color); }
   .source-card h3 { margin-block: 0 .35rem; }
   .sensor-preview { border-inline-start: .3rem solid var(--primary-color); }
+  .add-input, .input-preview { overflow-wrap: anywhere; min-width: 0; }
 `;
 
 class EDEMonitoringPanel extends HTMLElement {
@@ -91,6 +92,7 @@ class EDEMonitoringPanel extends HTMLElement {
   #loading = false;
   #tab = "Overview";
   #status = {};
+  #inputsDocument;
   #draft;
   #candidate;
   #selectedInput;
@@ -137,6 +139,7 @@ class EDEMonitoringPanel extends HTMLElement {
     const next = value?.config?.entry_id;
     if (next && next !== this.#entry) {
       this.#entry = next;
+      this.#inputsDocument = undefined;
       this.#draft = undefined;
       this.#candidate = undefined;
       this.#selectedInput = undefined;
@@ -162,6 +165,10 @@ class EDEMonitoringPanel extends HTMLElement {
     this.#loading = true;
     await this.#run(async () => {
       this.#status = await this.#request("status");
+      if (this.#tab === "Inputs") {
+        const {document} = await this.#request("export");
+        this.#inputsDocument = document;
+      }
       this.#render();
     });
     this.#loading = false;
@@ -180,6 +187,7 @@ class EDEMonitoringPanel extends HTMLElement {
       const control = button(tab, () => {
         this.#tab = tab;
         this.#render();
+        if (tab === "Inputs") void this.#refresh();
           if (tab === "Fault simulation") void this._simulationRefresh();
         if ((tab === "Settings" || tab === "Input mappings") && !this.#draft) {
           void this.#loadDraft();
@@ -208,6 +216,9 @@ class EDEMonitoringPanel extends HTMLElement {
           this.#main.append(element("p",
             "Open Input mappings to review source priority, add a fallback and preview the published sensor before saving."));
         }
+        break;
+      case "Inputs":
+        this.#inputList(inputs);
         break;
       case "Input mappings":
         this.#mappings();
@@ -313,6 +324,126 @@ class EDEMonitoringPanel extends HTMLElement {
     });
   }
 
+  #inputList(statusInputs) {
+    this.#main.append(element("p",
+      "A logical input groups sources for the same measurement. The active source can differ from the configured primary. Refresh to check the latest selection."));
+    if (!this.#inputsDocument) return;
+    this.#main.append(button("Add Input", () => this.#addInput()));
+    const {logical_inputs: inputs, source_mappings: sources, revision} = this.#inputsDocument;
+    if (!inputs.length) {
+      const message = element("p");
+      message.append("No logical inputs are configured. Use Add Input to map your first sensor.");
+      this.#main.append(message);
+      return;
+    }
+    const selectionCurrent = revision === this.#status.revision;
+    this.#main.append(dataTable(["Logical input", "Primary source", "Backup sources", "Active source", "Edit"],
+      inputs.map(input => {
+        const mappings = sources.filter(source => source.logical_input_id === input.identifier)
+          .sort((left, right) => left.priority - right.priority
+            || left.identifier.localeCompare(right.identifier));
+        const label = source => source.entity_id + (source.enabled === false ? " (disabled)" : "");
+        const result = selectionCurrent
+          ? statusInputs.find(item => item.logical_input === input.identifier) : undefined;
+        const selected = mappings.filter(source => source.physical_source_id === result?.selected);
+        return [
+          `${input.display_name} · ${input.identifier}`,
+          mappings.length ? label(mappings[0]) : "None configured",
+          mappings.slice(1).map(label).join(", ") || "None configured",
+          !result ? "Selection unavailable" : selected.length === 1
+            ? selected[0].entity_id : result.selected ?? "No active source",
+          button(`Edit ${input.display_name}`, () => {
+            this.#selectedInput = input.identifier;
+            this.#candidate = undefined;
+            this.#tab = "Input mappings";
+            this.#render();
+            if (!this.#draft) void this.#loadDraft();
+          }),
+        ];
+      })));
+    this.#main.append(element("p", "Use Input mappings to review or change source configuration."));
+  }
+
+  #addInput() {
+    if (this.#main.querySelector(".add-input")) return;
+    const form = element("form", null, "add-input");
+    const fieldInput = (type = "text") => {
+      const input = element("input");
+      input.type = type;
+      return input;
+    };
+    const name = fieldInput(), identifier = fieldInput(), unit = fieldInput();
+    const scope = fieldInput(), freshness = fieldInput("number");
+    const verified = fieldInput("checkbox");
+    for (const control of [name, identifier, scope, freshness, verified]) control.required = true;
+    freshness.min = "1";
+    freshness.value = "300";
+    const sensorPicker = label => {
+      const picker = element("ha-entity-picker");
+      picker.hass = this.#hass;
+      picker.includeDomains = ["sensor"];
+      picker.setAttribute("show-entity-id", "");
+      picker.setAttribute("label", label);
+      return picker;
+    };
+    const primary = sensorPicker("Primary sensor");
+    const backup = sensorPicker("Backup sensor (optional)");
+    const feedback = element("div", null, "input-preview");
+    const status = element("p");
+    status.setAttribute("role", "status");
+    feedback.append(status);
+    let version = 0;
+    const invalidate = () => {
+      version++;
+      this.#candidate = undefined;
+      this.#main.querySelector(".preview")?.remove();
+      status.textContent = "";
+    };
+    form.addEventListener("input", invalidate);
+    form.addEventListener("value-changed", invalidate);
+    const preview = button("Preview new input", () => {});
+    preview.type = "submit";
+    form.append(element("h3", "Add numeric input"),
+      element("p", "Choose numeric Home Assistant sensors (sensor.*) that measure the same thing. Number helpers use input_number.* and do not appear. The backup is optional. Preview the published sensor and its entity ID before saving."),
+      field("Input name", name), field("Input ID (for example outdoor_temperature)", identifier),
+      field("Measurement scope", scope), field("Output unit", unit),
+      field("Fresh for seconds", freshness), primary, backup,
+      field("I verified the sensors measure this input and scope", verified), preview, feedback,
+      button("Cancel adding input", () => { invalidate(); form.remove(); }));
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      void (async () => {
+        invalidate();
+        const attempt = version;
+        status.textContent = "Preparing preview…";
+        preview.disabled = true;
+        try {
+          if (!primary.value) throw new Error("Choose a primary sensor.");
+          const result = await this.#request("preview_add_input", {
+          logical_input: identifier.value, display_name: name.value, unit: unit.value,
+          measurement_scope: scope.value, freshness: Number(freshness.value),
+          entity: primary.value, ...(backup.value ? {backup: backup.value} : {}),
+          verified: verified.checked,
+        });
+        if (attempt !== version || !form.isConnected) return;
+        this.#candidate = {document: result.document, details: result.details,
+          logicalInput: result.details.added[0], actionLabel: "Save new input",
+          successMessage: "Input saved."};
+          status.textContent = "Preview ready.";
+          this.#showCandidate(feedback);
+        } catch (error) {
+          if (attempt === version && form.isConnected) {
+            status.textContent = error?.message || "Could not preview this input.";
+          }
+        } finally {
+          preview.disabled = false;
+        }
+      })();
+    });
+    this.#main.prepend(form);
+    name.focus();
+  }
+
   #mappings() {
     const guidance = element("article", null, "workflow-guidance");
     guidance.append(element("h3", "Map Home Assistant sources to one EDE sensor"),
@@ -379,7 +510,7 @@ class EDEMonitoringPanel extends HTMLElement {
       this.#main.append(details);
     });
     this.#main.append(this.#backupForm(input, mappings));
-    this.#main.append(this.#previewActions());
+    this.#main.append(this.#previewActions(() => this.#draft, input.identifier));
   }
 
   #link(label, href) {
@@ -462,6 +593,22 @@ class EDEMonitoringPanel extends HTMLElement {
     const grid = element("div", null, "grid");
     for (const [key, value] of Object.entries(record)) {
       if (locked.includes(key)) continue;
+      if (key === "entity_id") {
+        const picker = element("ha-entity-picker");
+        picker.hass = this.#hass;
+        picker.value = value;
+        picker.setAttribute("show-entity-id", "");
+        picker.addEventListener("value-changed", event => {
+          const next = event.detail?.value;
+          if (next === record.entity_id) return;
+          record.entity_id = next || null;
+          record.registry_id = null;
+          this.#candidate = undefined;
+          this.#main.querySelector(".preview")?.remove();
+        });
+        grid.append(field("Home Assistant source entity", picker));
+        continue;
+      }
       const structured = value !== null && typeof value === "object";
       const control = element(structured ? "textarea" : "input");
       if (typeof value === "boolean") {
@@ -481,7 +628,6 @@ class EDEMonitoringPanel extends HTMLElement {
           else if (control.type === "number" || key.endsWith("_seconds")) {
             record[key] = control.value === "" ? null : Number(control.value);
           } else record[key] = control.value || null;
-          if (key === "entity_id" && "registry_id" in record) record.registry_id = null;
           control.setCustomValidity("");
           this.#candidate = undefined;
           this.#main.querySelector(".preview")?.remove();
@@ -514,18 +660,25 @@ class EDEMonitoringPanel extends HTMLElement {
     this.#main.append(actions, this.#previewActions(() => JSON.parse(box.value)));
   }
 
-  #previewActions(document = () => this.#draft) {
+  #previewActions(document = () => this.#draft, logicalInput) {
     const actions = element("div", null, "actions");
     actions.append(button("Validate and preview changes", () => this.#run(async () => {
       if (this.#main.querySelector(":invalid")) throw new Error("Fix invalid fields before previewing.");
       const candidate = structuredClone(document());
-      this.#candidate = {document: candidate, details: await this.#request("preview", {document: candidate})};
+      const tab = this.#tab;
+      this.#main.querySelector(".preview")?.remove();
+      this.#candidate = undefined;
+      const details = await this.#request("preview", {document: candidate});
+      if (tab !== this.#tab || (logicalInput && logicalInput !== this.#selectedInput)
+          || JSON.stringify(candidate) !== JSON.stringify(document())) return;
+      this.#candidate = {document: candidate, details, logicalInput,
+        actionLabel: logicalInput ? "Save input changes" : undefined};
       this.#showCandidate();
     })));
     return actions;
   }
 
-  #showCandidate() {
+  #showCandidate(container = this.#main) {
     this.#main.querySelector(".preview")?.remove();
     const candidate = this.#candidate;
     const block = element("article", null, "preview");
@@ -535,16 +688,28 @@ class EDEMonitoringPanel extends HTMLElement {
     if (entity) block.append(element("p",
       `${entity.change === "existing" ? "Existing sensor will be updated" : "New sensor will be created"} · ${entity.name} · ${entity.entity_id}`,
       "sensor-preview"));
-    block.append(jsonBox(preview), button(candidate.restore ? "Restore revision" :
+    if (container === this.#main) block.append(jsonBox(preview));
+    const save = button(candidate.restore ? "Restore revision" :
       (candidate.actionLabel ?? "Activate changes"), () =>
       this.#run(async () => {
+        const localStatus = container.querySelector("[role=status]");
+        if (localStatus) localStatus.textContent = "Saving input…";
+        save.disabled = true;
+        try {
         await this.#request(candidate.restore ? "restore" : "activate",
           {confirmation, ...(candidate.restore ? {} : {document: candidate.document})});
         await this.#loadDraft();
         await this.#refresh();
         this.#message.textContent = candidate.successMessage ?? "Configuration activated.";
-      })));
-    this.#main.append(block);
+        } catch (error) {
+          if (localStatus) localStatus.textContent = error?.message || "Could not save this input.";
+          else throw error;
+        } finally {
+          save.disabled = false;
+        }
+      }));
+    block.append(save);
+    container.append(block);
   }
 
   #simulation() {
@@ -590,7 +755,37 @@ class EDEMonitoringPanel extends HTMLElement {
       panel.append(element("h3", result.active ? "Simulation active" : "No active simulation"),
         jsonBox(result.active ?? result.history));
       this.#main.append(panel);
+      if (result.synthetic_lab_enabled && !this.#main.querySelector(".synthetic-lab")) {
+        this.#syntheticLab();
+      }
     });
+  }
+
+  #syntheticLab() {
+    const lab = element("article", null, "synthetic-lab");
+    const output = element("p");
+    output.setAttribute("role", "status");
+    const sources = element("div");
+    const controls = element("div", null, "actions");
+    const run = (action, source) => this.#run(async () => {
+      const result = await this.#request("synthetic_lab", {lab_action: action, ...(source ? {identifier: source} : {})});
+      if (!lab.isConnected) return;
+      output.textContent = `${result.available ? result.value + "% available" : "Unavailable"} · Active source: ${result.active_source ?? "none"} · ${result.reason}`;
+      sources.replaceChildren(dataTable(["Fixture", "Mode", "Reason", "Last observation (virtual UTC)"],
+        result.sources.map(row => [row.source, row.mode, row.reason, row.observed_at])));
+    });
+    for (const source of ["primary", "backup"]) {
+      controls.append(button(`Freeze ${source}`, () => run("freeze", source)),
+        button(`Make ${source} unavailable`, () => run("unavailable", source)),
+        button(`Restore ${source}`, () => run("restore", source)));
+    }
+    controls.append(button("Advance 15 seconds", () => run("advance")),
+      button("Restore all fixtures", () => run("restore_all")));
+    lab.append(element("h3", "Synthetic SOC sandbox lab"),
+      element("p", "Freeze keeps the original observation. Advance the virtual clock to let it expire. Restore sends a fresh fixture. This lab does not publish entities or write history."),
+      controls, output, sources);
+    this.#main.append(lab);
+    void run("status");
   }
 }
 

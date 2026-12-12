@@ -3,6 +3,13 @@
 All notable changes will be documented here. Versions follow Semantic Versioning while Home
 Assistant compatibility is documented separately.
 
+## v0.1.0-alpha.4
+
+- Preview a new input directly beneath its button. Allocate readable IDs for new mapped sensors without renaming existing entities.
+- Allow editing existing inputs without changing their registry identity.
+- Add an opt-in, marker-gated synthetic two-source failover lab. It uses in-memory generated data and does not write Home Assistant states or Recorder history.
+- The external live-telemetry relay is not part of this release.
+
 ## [Unreleased]
 
 ## [0.1.0-alpha.2] - 2026-12-05
