@@ -12,6 +12,9 @@ Assistant compatibility is documented separately.
 
 ## [Unreleased]
 
+- Show the installed EDE release and independently tracked integration layer, mapping layer,
+  and fault simulator versions in the EDE panel header.
+
 ## [0.1.0-alpha.2] - 2026-12-05
 
 ### Added

@@ -3,6 +3,14 @@
 Status terms: **not started**, **in progress**, **locally verified**, **isolated-HA verified**,
 **owner accepted**, and **release ready**. A later status requires evidence for that layer.
 
+## EDE version visibility
+
+| Acceptance item | Evidence / remaining boundary |
+| --- | --- |
+| Installed release and per-component versions | Packaged panel header; mobile browser acceptance checks the loaded manifest and all three component values. |
+| Independent component tracking | Unit tests cover independent bumps and missing package metadata. |
+| Release | Unreleased; does not change Marketplace metadata or the existing alpha.4 package. |
+
 ## Milestone A — Foundation
 
 Status: **locally verified; owner acceptance pending**

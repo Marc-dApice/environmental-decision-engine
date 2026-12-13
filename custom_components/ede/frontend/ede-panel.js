@@ -10,6 +10,10 @@ function element(tag, text, className) {
   return node;
 }
 
+function versionText(version) {
+  return typeof version === "string" && version.trim() ? version : "Unavailable";
+}
+
 function button(label, action) {
   const node = element("button", label);
   node.type = "button";
@@ -68,6 +72,10 @@ const STYLE = `
   button[aria-current] { font-weight: bold; border: 2px solid var(--primary-color); }
   button:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-visible {
     outline: 2px solid var(--primary-color); outline-offset: 3px; }
+  .versions { margin-block: .35rem .75rem; color: var(--secondary-text-color); }
+  .versions dl { display: flex; flex-wrap: wrap; gap: .35rem .9rem; margin: .5rem 0 0; }
+  .versions dl div { display: flex; flex-wrap: wrap; gap: .2rem .35rem; }
+  .versions dd { margin: 0; overflow-wrap: anywhere; }
   p[role=status] { min-height: 1.3em; margin: 0; color: var(--secondary-text-color); }
   .table { overflow: auto; }
   table { width: 100%; border-collapse: collapse; }
@@ -99,6 +107,7 @@ class EDEMonitoringPanel extends HTMLElement {
   #message;
   #main;
   #nav;
+  #versions;
   #timer;
 
   constructor() {
@@ -107,6 +116,10 @@ class EDEMonitoringPanel extends HTMLElement {
     root.append(element("style", STYLE));
     const header = element("header");
     header.append(element("h1", "Environmental Decision Engine"));
+    this.#versions = element("section", null, "versions");
+    this.#versions.setAttribute("aria-label", "EDE version information");
+    header.append(this.#versions);
+    this.#renderVersions();
     this.#nav = element("nav");
     this.#nav.setAttribute("aria-label", "EDE views");
     header.append(this.#nav);
@@ -137,6 +150,7 @@ class EDEMonitoringPanel extends HTMLElement {
 
   set panel(value) {
     const next = value?.config?.entry_id;
+    this.#renderVersions(value?.config?.versions);
     if (next && next !== this.#entry) {
       this.#entry = next;
       this.#inputsDocument = undefined;
@@ -179,6 +193,21 @@ class EDEMonitoringPanel extends HTMLElement {
       await navigator.clipboard.writeText(value);
       this.#message.textContent = `${label} copied.`;
     });
+  }
+
+  #renderVersions(versions) {
+    const release = element("p", `EDE version: ${versionText(versions?.release)}`);
+    const components = element("dl");
+    for (const [key, label] of [
+      ["integration_layer", "Integration layer"],
+      ["mapping_layer", "Mapping layer"],
+      ["fault_simulator", "Fault simulator"],
+    ]) {
+      const item = element("div");
+      item.append(element("dt", label), element("dd", versionText(versions?.[key])));
+      components.append(item);
+    }
+    this.#versions.replaceChildren(release, components);
   }
 
   #render() {

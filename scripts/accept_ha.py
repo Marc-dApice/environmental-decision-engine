@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 import logging
+import re
 import socket
 import sys
 import tempfile
@@ -411,7 +412,12 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
             assert all("simulation" not in event for event in events)
             print("Verified independent simulation, audit and expiry", flush=True)
             if browser:
-                await render(endpoint, port, token, entry.entry_id, owner.id)
+                manifest = json.loads(
+                    (config / "custom_components" / "ede" / "manifest.json").read_text(
+                        encoding="utf-8"
+                    )
+                )
+                await render(endpoint, port, token, entry.entry_id, owner.id, manifest["version"])
             renamed = registry.async_update_entity(
                 PRIMARY, new_entity_id="sensor.synthetic_renamed"
             )
@@ -622,7 +628,9 @@ async def browser_add_backup(
         await browser.close()
 
 
-async def render(url: str, port: int, token: str, entry_id: str, user_id: str) -> None:
+async def render(
+    url: str, port: int, token: str, entry_id: str, user_id: str, manifest_version: str
+) -> None:
     async with async_playwright() as playwright:
         browser = await playwright.chromium.launch()
         context = await browser.new_context(viewport={"width": 390, "height": 844})
@@ -649,7 +657,16 @@ async def render(url: str, port: int, token: str, entry_id: str, user_id: str) -
         except Exception:
             print(f"Browser URL {page.url} title {await page.title()}", flush=True)
             raise
+        versions = page.get_by_role("region", name="EDE version information")
+        await versions.get_by_text(f"EDE version: {manifest_version}", exact=True).wait_for()
+        for label in ("Integration layer", "Mapping layer", "Fault simulator"):
+            await versions.get_by_text(label, exact=True).wait_for()
+        component_versions = await versions.locator("dd").all_text_contents()
+        assert len(component_versions) == 3
+        assert all(re.fullmatch(r"\d+\.\d+\.\d+", version) for version in component_versions)
         await page.get_by_role("button", name="Resolved entities", exact=True).click()
+        assert await versions.is_visible()
+        print("Verified installed release and component versions in mobile panel", flush=True)
         await page.get_by_text(OUTPUT, exact=True).wait_for(timeout=12000)
         await page.get_by_role("button", name="Reliability history", exact=True).click()
         await page.get_by_text("Request success", exact=True).wait_for(timeout=12000)

@@ -14,6 +14,7 @@ from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
+from homeassistant.loader import async_get_integration
 
 from . import EDE_VERSION
 from .core.configuration import EDEConfiguration, load_configuration
@@ -32,6 +33,7 @@ from .runtime import (
     runtime_for,
 )
 from .synthetic_lab import SyntheticLab
+from .version_info import dashboard_versions
 
 _ASSET = f"/ede-assets/{EDE_VERSION}/ede-panel.js"
 _LIMIT = 256_000
@@ -59,6 +61,8 @@ async def register_panel(hass: HomeAssistant, entry_id: str) -> None:
             )
             websocket_api.async_register_command(hass, websocket_panel)
             hass.data["ede_panel_registered"] = True
+    integration = await async_get_integration(hass, DOMAIN)
+    versions = dashboard_versions(integration.manifest.get("version"))
     await panel_custom.async_register_panel(
         hass,
         frontend_url_path=panel_path(entry_id),
@@ -66,7 +70,7 @@ async def register_panel(hass: HomeAssistant, entry_id: str) -> None:
         sidebar_title="EDE",
         sidebar_icon="mdi:chart-timeline-variant",
         module_url=_ASSET,
-        config={"entry_id": entry_id},
+        config={"entry_id": entry_id, "versions": versions},
         require_admin=True,
     )
 

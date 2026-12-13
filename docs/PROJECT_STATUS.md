@@ -2,6 +2,17 @@
 
 Last updated 2026-12-06 (Australia/Sydney).
 
+## EDE dashboard version tracking (unreleased)
+
+The panel header shows the installed package version from the manifest Home Assistant loaded,
+plus independent versions for the integration layer, mapping layer, and fault simulator.
+This does not change EDE's Config Entry version, configuration schema, entity identity, history,
+or Marketplace update availability. Component tracking starts at 1.0.0 for each existing
+component; earlier release versions are not inferred. Update only the affected component's
+constant in `custom_components/ede/version_info.py` for subsequent changes, using semantic versioning
+and noting the component change in the release notes. Publish the dashboard change under a new
+package release; do not replace the existing alpha.4 tag or archive.
+
 ## Milestone D0 monitoring pilot
 
 The clean public-history repository released `v0.1.0-alpha.1`; alpha.2 review continues on
