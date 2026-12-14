@@ -28,7 +28,7 @@ function numericSources(states, query = "") {
     - Number(a.entity.toLowerCase() === needle) || a.label.localeCompare(b.label));
 }
 
-function numericSourcePicker(states, label) {
+function numericSourcePicker(readStates, label) {
   const wrapper = element("div");
   const search = element("input");
   search.type = "search";
@@ -38,7 +38,7 @@ function numericSourcePicker(states, label) {
   wrapper.append(field(`Search ${label.toLowerCase()}`, search), field(label, select));
   let selected;
   const render = () => {
-    const matches = numericSources(states, search.value);
+    const matches = numericSources(readStates(), search.value);
     if (selected && !matches.some(item => item.entity === selected.entity)) {
       matches.unshift(selected);
     }
@@ -432,7 +432,7 @@ class EDEMonitoringPanel extends HTMLElement {
     const form = element("form", null, "add-input");
     const name = element("input");
     name.required = true;
-    const source = numericSourcePicker(this.#hass.states, "Home Assistant reading");
+    const source = numericSourcePicker(() => this.#hass.states, "Home Assistant reading");
     const feedback = element("div", null, "input-preview");
     const status = element("p");
     status.setAttribute("role", "status");

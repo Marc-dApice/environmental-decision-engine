@@ -599,6 +599,11 @@ async def browser_add_backup(
         await page.get_by_role("heading", name="Environmental Decision Engine").wait_for(
             timeout=15000
         )
+        await page.wait_for_function(
+            """() => document.querySelector("home-assistant")?.hass?.states
+                       ["weather.synthetic_local"]?.attributes?.temperature === 19""",
+            timeout=15000,
+        )
         await page.get_by_role("button", name="Inputs", exact=True).click()
         await page.get_by_role("button", name="Add Input", exact=True).click()
         assert not await page.get_by_label("Primary source", exact=True).count()
@@ -607,7 +612,10 @@ async def browser_add_backup(
         search = page.get_by_label("Search home assistant reading", exact=True)
         await search.fill("Synthetic local weather")
         choice = page.get_by_label("Home Assistant reading", exact=True)
-        assert await choice.locator("option", has_text="weather.synthetic_local").count() == 1
+        options = await choice.evaluate(
+            "(select) => [...select.options].map(item => item.textContent)"
+        )
+        assert any("weather.synthetic_local" in item for item in options), options
         await search.fill("weather.synthetic_local")
         await choice.select_option("weather.synthetic_local")
         await page.get_by_role("button", name="Preview registration", exact=True).click()
