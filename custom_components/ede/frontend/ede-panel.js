@@ -402,6 +402,7 @@ class EDEMonitoringPanel extends HTMLElement {
     await this.#run(async () => {
       const {document} = await this.#request("export");
       this.#draft = document;
+      this.#inputsDocument = structuredClone(document);
       if (!this.#draft.logical_inputs.some(item => item.identifier === this.#selectedInput)) {
         this.#selectedInput = this.#draft.logical_inputs[0]?.identifier;
       }
@@ -746,6 +747,9 @@ class EDEMonitoringPanel extends HTMLElement {
         try {
         await this.#request(candidate.restore ? "restore" : "activate",
           {confirmation, ...(candidate.restore ? {} : {document: candidate.document})});
+        if (candidate.document) {
+          this.#inputsDocument = structuredClone(candidate.document);
+        }
         await this.#loadDraft();
         await this.#refresh();
         this.#message.textContent = candidate.successMessage ?? "Configuration activated.";
