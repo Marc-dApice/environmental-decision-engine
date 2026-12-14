@@ -104,12 +104,22 @@ retain their meaning. No aliases are generated. Expanded C exports include the a
 block. Keep the original document for rollback to an older reader that rejects new fields.
 The SQLite history migration is independent of the configuration version.
 
-## Registered upstream inputs (development)
+## Registered upstream inputs
 
 An opt-in document may declare `registered_inputs`. Its source mappings must use
 `registered_input_id` and cannot also carry a direct entity binding. An upstream
 registration owns the HA entity, integration, optional registry identity and value
 and timestamp attributes. Mapping-specific precedence, freshness, eligibility and
 measurement checks stay on the mapping. Import expands references for the existing
-runtime; legacy documents still load and the normal editor still writes legacy v1.
-The migration helper is for offline conversion and is not yet enabled on upgrade.
+runtime. Legacy documents still load. The dashboard presents the legacy sources
+as registrations without changing them; saving from the new editor persists
+explicit references and keeps the preceding configuration for in-version
+rollback. After a registered document is activated, direct legacy writes are
+rejected. To roll back to earlier integration code, restore the pre-upgrade
+Home Assistant backup rather than expecting older code to read the new format.
+
+Inputs has no source priority or output settings. Input mappings chooses registered
+readings, creates or updates the resolved measurement, and sets primary/backup
+precedence. A registration can feed more than one mapping; a weather registration
+binds the temperature attribute and the temperature unit. Registering alone never
+publishes a sensor or changes failover. Calculated inputs remain a separate feature.

@@ -146,4 +146,5 @@ EVChargo Connect interoperability and any physical execution require separate ow
 ## Registered source bindings (in development)
 
 - [x] Opt-in input registry, strict references, and tested legacy conversion.
-- [ ] Registry-first editor, native config-entry upgrade/rollback, and sandbox acceptance.
+- [x] Separate Inputs and Input mappings workflows; persistent registered references.
+- [ ] Verify the published Marketplace upgrade and rollback on the household sandbox.
