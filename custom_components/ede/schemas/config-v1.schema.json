@@ -77,6 +77,8 @@
       "required": ["identifier", "integration_domain", "entity_id"],
       "properties": {
         "identifier": { "type": "string", "minLength": 1 },
+        "display_name": { "type": "string", "minLength": 1 },
+        "source_unit": { "type": "string", "minLength": 1 },
         "integration_domain": { "$ref": "#/$defs/slug" },
         "entity_id": { "$ref": "#/$defs/entityId" },
         "registry_id": { "type": ["string", "null"], "minLength": 1 },

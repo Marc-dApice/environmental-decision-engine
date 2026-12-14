@@ -303,7 +303,7 @@ class EDEMonitoringPanel extends HTMLElement {
         }
         break;
       case "Inputs":
-        this.#inputList(inputs);
+        this.#inputList();
         break;
       case "Input mappings":
         this.#mappings();
@@ -409,63 +409,30 @@ class EDEMonitoringPanel extends HTMLElement {
     });
   }
 
-  #inputList(statusInputs) {
+  #inputList() {
     this.#main.append(element("p",
-      "A logical input groups sources for the same measurement. The active source can differ from the configured primary. Refresh to check the latest selection."));
+      "Register one Home Assistant reading per input. Use Input mappings to assign primary and backup roles."));
     if (!this.#inputsDocument) return;
     this.#main.append(button("Add Input", () => this.#addInput()));
-    const {logical_inputs: inputs, source_mappings: sources, revision} = this.#inputsDocument;
+    const {registered_inputs: inputs = []} = this.#inputsDocument;
     if (!inputs.length) {
-      const message = element("p");
-      message.append("No logical inputs are configured. Use Add Input to map your first sensor.");
-      this.#main.append(message);
+      this.#main.append(element("p", "No readings are registered yet."));
       return;
     }
-    const selectionCurrent = revision === this.#status.revision;
-    this.#main.append(dataTable(["Logical input", "Primary source", "Backup sources", "Active source", "Edit"],
-      inputs.map(input => {
-        const mappings = sources.filter(source => source.logical_input_id === input.identifier)
-          .sort((left, right) => left.priority - right.priority
-            || left.identifier.localeCompare(right.identifier));
-        const label = source => source.entity_id + (source.enabled === false ? " (disabled)" : "");
-        const result = selectionCurrent
-          ? statusInputs.find(item => item.logical_input === input.identifier) : undefined;
-        const selected = mappings.filter(source => source.physical_source_id === result?.selected);
-        return [
-          `${input.display_name} · ${input.identifier}`,
-          mappings.length ? label(mappings[0]) : "None configured",
-          mappings.slice(1).map(label).join(", ") || "None configured",
-          !result ? "Selection unavailable" : selected.length === 1
-            ? selected[0].entity_id : result.selected ?? "No active source",
-          button(`Edit ${input.display_name}`, () => {
-            this.#selectedInput = input.identifier;
-            this.#candidate = undefined;
-            this.#tab = "Input mappings";
-            this.#render();
-            if (!this.#draft) void this.#loadDraft();
-          }),
-        ];
-      })));
-    this.#main.append(element("p", "Use Input mappings to review or change source configuration."));
+    this.#main.append(dataTable(["Input name", "Home Assistant reading", "Unit"],
+      inputs.map(input => [
+        input.display_name || input.entity_id,
+        input.entity_id + (input.entity_attribute ? ` · ${input.entity_attribute}` : ""),
+        input.source_unit ?? "Set in mapping",
+      ])));
   }
 
   #addInput() {
     if (this.#main.querySelector(".add-input")) return;
     const form = element("form", null, "add-input");
-    const fieldInput = (type = "text") => {
-      const input = element("input");
-      input.type = type;
-      return input;
-    };
-    const name = fieldInput(), identifier = fieldInput(), unit = fieldInput();
-    const scope = fieldInput(), freshness = fieldInput("number");
-    const verified = fieldInput("checkbox");
-    for (const control of [name, identifier, scope, freshness, verified]) control.required = true;
-    freshness.min = "1";
-    freshness.value = "300";
-    const states = this.#hass.states;
-    const primary = numericSourcePicker(states, "Primary source");
-    const backup = numericSourcePicker(states, "Backup source (optional)");
+    const name = element("input");
+    name.required = true;
+    const source = numericSourcePicker(this.#hass.states, "Home Assistant reading");
     const feedback = element("div", null, "input-preview");
     const status = element("p");
     status.setAttribute("role", "status");
@@ -478,42 +445,32 @@ class EDEMonitoringPanel extends HTMLElement {
       status.textContent = "";
     };
     form.addEventListener("input", invalidate);
-    form.addEventListener("value-changed", invalidate);
-    const preview = button("Preview new input", () => {});
+    const preview = button("Preview registration", () => {});
     preview.type = "submit";
     form.append(element("h3", "Add numeric input"),
-      element("p", "Search by friendly name or full entity ID. A weather entity contributes its temperature, not its forecast state. Choose sources that measure the same thing. Number helpers are not listed."),
-      field("Input name", name), field("Input ID (for example outdoor_temperature)", identifier),
-      field("Measurement scope", scope), field("Output unit", unit),
-      field("Fresh for seconds", freshness), primary.element, backup.element,
-      field("I verified the sensors measure this input and scope", verified), preview, feedback,
+      element("p", "Search by friendly name or full entity ID. Weather entities offer their temperature reading."),
+      field("Input name", name), source.element, preview, feedback,
       button("Cancel adding input", () => { invalidate(); form.remove(); }));
     form.addEventListener("submit", event => {
       event.preventDefault();
       void (async () => {
         invalidate();
         const attempt = version;
-        status.textContent = "Preparing preview…";
         preview.disabled = true;
         try {
-          if (!primary.value) throw new Error("Choose a primary sensor.");
-          const result = await this.#request("preview_add_input", {
-          logical_input: identifier.value, display_name: name.value, unit: unit.value,
-          measurement_scope: scope.value, freshness: Number(freshness.value),
-          entity: primary.value, ...(primary.attribute ? {entity_attribute: primary.attribute} : {}),
-          ...(backup.value ? {backup: backup.value} : {}),
-          ...(backup.attribute ? {backup_entity_attribute: backup.attribute} : {}),
-          verified: verified.checked,
-        });
-        if (attempt !== version || !form.isConnected) return;
-        this.#candidate = {document: result.document, details: result.details,
-          logicalInput: result.details.added[0], actionLabel: "Save new input",
-          successMessage: "Input saved."};
-          status.textContent = "Preview ready.";
+          if (!source.value) throw new Error("Choose one Home Assistant reading.");
+          const result = await this.#request("preview_register_input", {
+            display_name: name.value, entity: source.value,
+            ...(source.attribute ? {entity_attribute: source.attribute} : {}),
+          });
+          if (attempt !== version || !form.isConnected) return;
+          this.#candidate = {document: result.document, details: result.details,
+            actionLabel: "Register input", successMessage: "Input registered. Open Input mappings to use it."};
+          status.textContent = "This registers the reading without creating or changing a mapped sensor.";
           this.#showCandidate(feedback);
         } catch (error) {
           if (attempt === version && form.isConnected) {
-            status.textContent = error?.message || "Could not preview this input.";
+            status.textContent = error?.message || "Could not preview this registration.";
           }
         } finally {
           preview.disabled = false;
@@ -525,26 +482,18 @@ class EDEMonitoringPanel extends HTMLElement {
   }
 
   #mappings() {
-    const guidance = element("article", null, "workflow-guidance");
-    guidance.append(element("h3", "Map Home Assistant sources to one EDE sensor"),
-      element("p", "EDE observes existing Home Assistant entities and publishes one stable resolved sensor for each logical input."));
-    const steps = element("ol");
-    for (const text of [
-      "Choose an existing Home Assistant entity as the physical source.",
-      "Select an existing logical input to add a fallback to the same sensor. Create a new logical input only for a different measurement.",
-      "Confirm that unit, meaning and measurement scope match, then set source priority.",
-      "Preview the sensor name and entity ID, then save the source.",
-    ]) steps.append(element("li", text));
-    guidance.append(steps);
-    this.#main.append(guidance, element("p",
-      "Choose a logical input below to review its primary and fallback sources in priority order."));
+    this.#main.append(element("p",
+      "Map registered readings to a resolved EDE sensor. The lowest priority number is the primary; higher numbers are backups."));
     if (!this.#draft) return;
+    this.#main.append(button("New mapped input", () => {
+      if (!this.#main.querySelector(".new-mapping")) {
+        const form = this.#mappingForm(undefined, []);
+        form.classList.add("new-mapping");
+        this.#main.prepend(form);
+      }
+    }));
     if (!this.#draft.logical_inputs.length) {
-      const message = element("p");
-      message.append("Create the first logical input from ",
-        this.#link("Settings → Devices & services → EDE → Configure", "/config/integrations/integration/ede"),
-        ". Return to EDE in the sidebar to add backup sources.");
-      this.#main.append(message);
+      this.#main.append(element("p", "No mapped inputs yet. Register a reading in Inputs, then choose New mapped input."));
       return;
     }
     const inputPicker = element("select");
@@ -559,7 +508,7 @@ class EDEMonitoringPanel extends HTMLElement {
       this.#candidate = undefined;
       this.#render();
     });
-    this.#main.append(field("Logical input", inputPicker));
+    this.#main.append(field("Mapped input", inputPicker));
     const input = this.#draft.logical_inputs.find(item => item.identifier === this.#selectedInput);
     if (!input) return;
     const published = (this.#status.entities ?? []).find(item => item.logical_input === input.identifier);
@@ -567,12 +516,14 @@ class EDEMonitoringPanel extends HTMLElement {
       `Published sensor · ${published.name} · ${published.entity_id || published.suggested_entity_id}`));
     const mappings = this.#draft.source_mappings
       .filter(source => source.logical_input_id === input.identifier)
-      .sort((left, right) => left.priority - right.priority);
+      .sort((left, right) => left.priority - right.priority || left.identifier.localeCompare(right.identifier));
     mappings.forEach((mapping, index) => {
       const details = element("details", null, "source-card");
       const role = index === 0 ? "Primary source" : `Backup source ${index}`;
-      details.append(element("summary", `${role} · ${mapping.entity_id} · priority ${mapping.priority}`));
-      details.append(this.#editor(mapping, ["identifier", "logical_input_id", "registry_id"]));
+      const upstream = this.#draft.registered_inputs.find(item => item.identifier === mapping.registered_input_id);
+      const label = upstream?.display_name || upstream?.entity_id || "Missing registration";
+      details.append(element("summary", `${role} · ${label} · priority ${mapping.priority}`));
+      details.append(this.#editor(mapping, ["identifier", "logical_input_id", "registered_input_id"]));
       const actions = element("div", null, "actions");
       actions.append(button("Preview observation", () => this.#run(async () => {
         const observation = await this.#request("preview_source", {
@@ -581,7 +532,7 @@ class EDEMonitoringPanel extends HTMLElement {
         details.querySelector("pre")?.remove();
         details.append(jsonBox(observation));
       })), button("Remove from draft", () => {
-        if (!window.confirm(`Remove ${mapping.entity_id} from this draft?`)) return;
+        if (!window.confirm(`Remove ${label} from this mapping? The registered input will remain.`)) return;
         this.#draft.source_mappings = this.#draft.source_mappings.filter(source => source !== mapping);
         this.#candidate = undefined;
         this.#render();
@@ -589,7 +540,7 @@ class EDEMonitoringPanel extends HTMLElement {
       details.append(actions);
       this.#main.append(details);
     });
-    this.#main.append(this.#backupForm(input, mappings));
+    this.#main.append(this.#mappingForm(input, mappings));
     this.#main.append(this.#previewActions(() => this.#draft, input.identifier));
   }
 
@@ -599,73 +550,88 @@ class EDEMonitoringPanel extends HTMLElement {
     return link;
   }
 
-  #backupForm(input, mappings) {
+  #mappingForm(input, mappings) {
     const block = element("article", null, "source-card");
-    block.append(element("h3", mappings.length ? "Add a backup source" : "Add the first source"),
-      element("p", "The source must measure the same value, unit and scope as this logical input."));
-    const entityPicker = element("ha-entity-picker");
-    entityPicker.hass = this.#hass;
-    entityPicker.setAttribute("allow-custom-entity", "");
-    let entityId = "";
-    entityPicker.addEventListener("value-changed", event => {
-      entityId = event.detail?.value ?? "";
-    });
-    const sourceUnit = element("input");
-    sourceUnit.value = input.unit ?? "";
-    const priority = element("input");
-    priority.type = "number";
+    const creating = !input;
+    const makeInput = (label, value = "", type = "text", required = true) => {
+      const control = element("input");
+      control.type = type;
+      control.value = value;
+      control.required = required;
+      block.append(field(label, control));
+      return control;
+    };
+    block.append(element("h3", creating ? "New mapped input" :
+      mappings.length ? "Add a backup source" : "Add the first source"));
+    const inputs = this.#draft.registered_inputs ?? [];
+    const used = new Set(mappings.map(item => item.registered_input_id));
+    const choices = inputs.filter(item => !used.has(item.identifier));
+    if (!choices.length) {
+      block.append(element("p", "No unused registered readings. Add a reading from Inputs first."));
+      return block;
+    }
+    const source = element("select");
+    const placeholder = element("option", "Choose a registered input");
+    placeholder.value = "";
+    source.append(placeholder);
+    for (const reading of choices) {
+      const label = reading.display_name
+        ? `${reading.display_name} (${reading.entity_id})` : reading.entity_id;
+      const option = element("option", label + (reading.entity_attribute ? ` · ${reading.entity_attribute}` : ""));
+      option.value = reading.identifier;
+      source.append(option);
+    }
+    block.append(field("Registered input", source));
+    const name = creating ? makeInput("Mapped input name") : undefined;
+    const identifier = creating ? makeInput("Mapped input ID") : undefined;
+    const scope = makeInput("Measurement scope", input?.measurement_scope ?? "");
+    scope.readOnly = !creating;
+    const unit = creating ? makeInput("Output unit", "", "text", false) : undefined;
+    const sourceUnit = makeInput("Source unit", input?.unit ?? "", "text", false);
+    const priority = makeInput("Priority (lower is preferred)",
+      String(mappings.length ? Math.max(...mappings.map(item => item.priority)) + 10 : 10), "number");
     priority.min = "0";
-    priority.required = true;
-    priority.value = String(mappings.length ? Math.max(...mappings.map(item => item.priority)) + 100 : 100);
-    const freshness = element("input");
-    freshness.type = "number";
-    freshness.min = "1";
-    freshness.required = true;
-    freshness.value = "300";
-    const cadence = element("input");
-    cadence.type = "number";
-    cadence.min = "1";
-    const recovery = element("input");
-    recovery.type = "number";
-    recovery.min = "1";
-    recovery.required = true;
-    recovery.value = "3";
-    const scope = element("input");
-    scope.value = input.measurement_scope ?? "";
-    scope.readOnly = true;
-    const verified = element("input");
-    verified.type = "checkbox";
-    const grid = element("div", null, "grid");
-    grid.append(field("Home Assistant source entity", entityPicker),
-      field("Source unit", sourceUnit), field("Priority (lower is preferred)", priority),
-      field("Fresh for seconds", freshness), field("Expected delivery interval in seconds", cadence),
-      field("Distinct observations before recovery", recovery), field("Measurement scope", scope),
-      field("I verified this source measures the same input and scope", verified));
-    const preview = button("Preview backup source", () => this.#run(async () => {
-      if (!entityId) throw new Error("Choose a Home Assistant source entity.");
-      if (!verified.checked) throw new Error("Confirm semantic equivalence before previewing.");
-      if ([priority, freshness, recovery].some(control => !control.reportValidity())) return;
-      const result = await this.#request("preview_add_source", {
-        logical_input: input.identifier,
-        entity: entityId,
+    const freshness = makeInput("Fresh for seconds", "300", "number");
+    const cadence = makeInput("Expected delivery interval in seconds", "", "number", false);
+    const recovery = makeInput("Distinct observations before recovery", "3", "number");
+    for (const control of [freshness, cadence, recovery]) control.min = "1";
+    const verified = makeInput("I verified this source measures the same input and scope", "", "checkbox");
+    const invalidate = () => {
+      this.#candidate = undefined;
+      this.#main.querySelector(".preview")?.remove();
+    };
+    block.addEventListener("input", invalidate);
+    block.addEventListener("change", invalidate);
+    source.addEventListener("change", () => {
+      const reading = choices.find(item => item.identifier === source.value);
+      sourceUnit.value = reading?.source_unit ?? input?.unit ?? "";
+      sourceUnit.readOnly = Boolean(reading?.source_unit);
+      if (unit && !unit.value) unit.value = sourceUnit.value;
+    });
+    block.append(button(creating ? "Preview mapped input" : "Preview backup source", () => this.#run(async () => {
+      if (!source.value) throw new Error("Choose a registered input.");
+      if (!verified.checked) throw new Error("Confirm the measurement and scope before previewing.");
+      if (Array.from(block.querySelectorAll("input")).some(control => !control.reportValidity())) return;
+      const payload = () => ({
+        registered_input_id: source.value, new_mapping: creating,
+        logical_input: input?.identifier ?? identifier.value,
+        ...(creating ? {display_name: name.value, unit: unit.value} : {}),
         source_unit: sourceUnit.value,
         measurement_scope: scope.value,
         priority: Number(priority.value),
         freshness: Number(freshness.value),
         ...(cadence.value ? {cadence: Number(cadence.value)} : {}),
-        recovery: Number(recovery.value),
-        verified: true,
+        recovery: Number(recovery.value), verified: verified.checked,
       });
-      this.#candidate = {
-        document: result.document,
-        details: result.details,
-        logicalInput: input.identifier,
-        actionLabel: "Save backup source",
-        successMessage: "Backup source saved.",
-      };
-      this.#showCandidate();
-    }));
-    block.append(grid, preview);
+      const request = payload();
+      const result = await this.#request("preview_map_registered", request);
+      if (!block.isConnected || JSON.stringify(request) !== JSON.stringify(payload())) return;
+      this.#candidate = {document: result.document, details: result.details,
+        logicalInput: input?.identifier ?? result.details.added[0],
+        actionLabel: creating ? "Save mapped input" : "Save backup source",
+        successMessage: creating ? "Mapped input saved." : "Backup source saved."};
+      this.#showCandidate(block);
+    })));
     return block;
   }
 
@@ -765,7 +731,7 @@ class EDEMonitoringPanel extends HTMLElement {
     const {confirmation, ...preview} = candidate.details;
     const entity = preview.entity_changes?.find(item =>
       !candidate.logicalInput || item.logical_input === candidate.logicalInput);
-    if (entity) block.append(element("p",
+    if (entity && candidate.logicalInput) block.append(element("p",
       `${entity.change === "existing" ? "Existing sensor will be updated" : "New sensor will be created"} · ${entity.name} · ${entity.entity_id}`,
       "sensor-preview"));
     if (container === this.#main) block.append(jsonBox(preview));

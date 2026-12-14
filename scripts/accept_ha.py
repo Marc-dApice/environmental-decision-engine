@@ -245,6 +245,15 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
             "19",
             {"device_class": "temperature", "unit_of_measurement": "°C"},
         )
+        hass.states.async_set(
+            "weather.synthetic_local",
+            "sunny",
+            {
+                "friendly_name": "Synthetic local weather",
+                "temperature": 19.0,
+                "temperature_unit": "°C",
+            },
+        )
         await browser_add_backup(hass, endpoint, port, token, entry.entry_id, owner.id)
         quick_document = entry.options["document"]
         quick_sources = [
@@ -253,6 +262,10 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
             if item["logical_input_id"] == "custom.quick_probe"
         ]
         assert len(quick_sources) == 2, quick_sources
+        assert all(
+            "registered_input_id" in item and "entity_id" not in item for item in quick_sources
+        )
+        assert registry.async_get("sensor.ede_sm_custom_dquick_uprobe") is not None
     options = await hass.config_entries.options.async_init(entry.entry_id)
     option_form = await hass.config_entries.options.async_configure(
         options["flow_id"], {"next_step_id": "notifications"}
@@ -303,6 +316,12 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
 
             payload = document()
             payload["source_mappings"][0]["registry_id"] = registered_source.id
+            if browser:
+                loaded = __import__(
+                    "custom_components.ede.core.registered_inputs",
+                    fromlist=["register_legacy_inputs"],
+                )
+                payload = loaded.register_legacy_inputs(payload)
             preview = await call("preview", document=payload)
             assert OUTPUT in preview["entities"]
             await call("activate", document=payload, confirmation=preview["confirmation"])
@@ -580,21 +599,40 @@ async def browser_add_backup(
         await page.get_by_role("heading", name="Environmental Decision Engine").wait_for(
             timeout=15000
         )
+        await page.get_by_role("button", name="Inputs", exact=True).click()
+        await page.get_by_role("button", name="Add Input", exact=True).click()
+        assert not await page.get_by_label("Primary source", exact=True).count()
+        assert not await page.get_by_label("Backup source (optional)", exact=True).count()
+        await page.get_by_label("Input name", exact=True).fill("Local BOM test")
+        search = page.get_by_label("Search home assistant reading", exact=True)
+        await search.fill("Synthetic local weather")
+        choice = page.get_by_label("Home Assistant reading", exact=True)
+        assert await choice.locator("option", has_text="weather.synthetic_local").count() == 1
+        await search.fill("weather.synthetic_local")
+        await choice.select_option("weather.synthetic_local")
+        await page.get_by_role("button", name="Preview registration", exact=True).click()
+        await page.get_by_role("button", name="Register input", exact=True).click()
+        await wait_for(
+            lambda: (
+                (entry := hass.config_entries.async_get_entry(entry_id)) is not None
+                and entry.state.value == "loaded"
+                and len(entry.options.get("document", {}).get("registered_inputs", [])) == 2
+            ),
+            "registration without creating a mapped sensor",
+        )
+        document = hass.config_entries.async_get_entry(entry_id).options["document"]
+        assert len(document["source_mappings"]) == len(document["logical_inputs"]) == 1
+        weather = next(
+            item
+            for item in document["registered_inputs"]
+            if item["entity_id"] == "weather.synthetic_local"
+        )
+        assert weather["entity_attribute"] == "temperature"
+        await page.get_by_text("Local BOM test", exact=True).wait_for(timeout=15000)
         await page.get_by_role("button", name="Input mappings", exact=True).click()
         await page.get_by_role("heading", name="Add a backup source").wait_for(timeout=15000)
         await page.get_by_text("Primary source", exact=False).wait_for(timeout=15000)
-        picker = page.locator("ha-entity-picker").first
-        try:
-            await picker.click()
-            option = page.locator("ha-list-item-option").filter(has_text=BACKUP).first
-            await option.click(timeout=10000)
-        except Exception:
-            visible = await page.locator("*").evaluate_all("""els => els
-              .filter(el => el.checkVisibility?.() && el.textContent?.trim())
-              .map(el => `${el.tagName}:${el.textContent.trim()}`).slice(-80)
-            """)
-            print(f"Entity picker view {visible}", flush=True)
-            raise
+        await page.get_by_label("Registered input", exact=True).select_option(weather["identifier"])
         await page.get_by_label("I verified this source measures the same input and scope").check()
         await page.get_by_role("button", name="Preview backup source").click()
         await page.get_by_text("Existing sensor will be updated", exact=False).wait_for(
@@ -620,8 +658,25 @@ async def browser_add_backup(
         )
         await page.get_by_role("button", name="Input mappings", exact=True).click()
         await page.get_by_text("Backup source 1", exact=False).wait_for(timeout=15000)
+        await page.get_by_role("button", name="New mapped input", exact=True).click()
+        form = page.locator(".new-mapping")
+        await form.get_by_label("Registered input", exact=True).select_option(weather["identifier"])
+        await form.get_by_label("Mapped input name", exact=True).fill("Outdoor probe")
+        await form.get_by_label("Mapped input ID", exact=True).fill("outdoor_probe")
+        await form.get_by_label("Measurement scope", exact=True).fill("synthetic local outdoors")
+        await form.get_by_label("I verified this source measures the same input and scope").check()
+        await form.get_by_role("button", name="Preview mapped input").click()
+        await form.get_by_role("button", name="Save mapped input").click()
+        await wait_for(
+            lambda: (
+                (entry := hass.config_entries.async_get_entry(entry_id)) is not None
+                and entry.state.value == "loaded"
+                and len(entry.options.get("document", {}).get("source_mappings", [])) == 3
+            ),
+            "new mapped output from a reused registered reading",
+        )
         print(
-            "Verified rendered existing-input source order, second-source preview and save",
+            "Verified registered weather input, backup and new mapped output in Chromium",
             flush=True,
         )
         await context.close()

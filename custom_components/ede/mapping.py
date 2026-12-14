@@ -11,6 +11,12 @@ from homeassistant.helpers import entity_registry as er
 
 from .core.contracts import DataType
 from .core.errors import ContractError
+from .core.registered_inputs import (
+    BINDING_FIELDS,
+    expand_registered_inputs,
+    register_legacy_inputs,
+    registered_binding,
+)
 
 _TEMPERATURE_UNITS = frozenset({"°C", "°F", "K"})
 _IDENTIFIER_TOKEN = re.compile(r"[^a-z0-9]+")
@@ -44,6 +50,77 @@ def numeric_source_options(
         ):
             return {"entity_attribute": attribute, "source_unit": unit}
     raise ContractError("Choose an existing sensor or an available weather temperature.")
+
+
+def register_numeric_input(
+    hass: HomeAssistant,
+    document: dict[str, object],
+    entity: str,
+    attribute: str | None,
+    display_name: str,
+) -> dict[str, object]:
+    """Register one upstream reading without creating an output or priority."""
+    incoming = numeric_source_options(hass, entity, attribute)
+    registered = er.async_get(hass).async_get(entity)
+    canonical = registered.entity_id if registered else entity
+    binding = {
+        "entity_id": canonical,
+        "integration_domain": registered.platform if registered else canonical.split(".", 1)[0],
+        "registry_id": registered.id if registered else None,
+        "entity_attribute": incoming.get("entity_attribute"),
+    }
+    explicit = register_legacy_inputs(document)
+    inputs = cast(list[dict[str, object]], explicit["registered_inputs"])
+    for row in inputs:
+        same_entity = row["entity_id"] == canonical or (
+            registered is not None and row.get("registry_id") == registered.id
+        )
+        if same_entity and row.get("entity_attribute") == binding["entity_attribute"]:
+            raise ContractError("That reading is already registered; use it in Input mappings.")
+    state = hass.states.get(canonical)
+    state_unit = state.attributes.get(ATTR_UNIT_OF_MEASUREMENT) if state is not None else None
+    unit = incoming.get("source_unit") or _blank(state_unit)
+    title = display_name.strip()
+    if not title:
+        raise ContractError("Enter an input name.")
+    explicit["registered_inputs"] = [*inputs, registered_binding(binding, label=title, unit=unit)]
+    return explicit
+
+
+def map_registered_input(
+    hass: HomeAssistant,
+    document: dict[str, object],
+    reference: str,
+    data: dict[str, Any],
+    *,
+    existing_only: bool,
+) -> dict[str, object]:
+    """Apply mapping policy without overriding the upstream binding."""
+    explicit = register_legacy_inputs(document)
+    inputs = cast(list[dict[str, object]], explicit["registered_inputs"])
+    binding = next((item for item in inputs if item["identifier"] == reference), None)
+    if binding is None:
+        raise ContractError("Choose a registered input.")
+    entity = cast(str, binding["entity_id"])
+    registry_id = cast(str | None, binding.get("registry_id"))
+    registered = er.async_get(hass).async_get(registry_id) if registry_id else None
+    addition = add_source_mapping(
+        hass,
+        expand_registered_inputs(explicit),
+        {
+            **data,
+            "entity": registered.entity_id if registered else entity,
+            "entity_attribute": binding.get("entity_attribute"),
+            "timestamp_attribute": binding.get("timestamp_attribute"),
+            "source_unit": binding.get("source_unit") or data.get("source_unit"),
+        },
+        existing_only=existing_only,
+    )
+    expanded = cast(list[dict[str, object]], addition["source_mappings"])
+    old = cast(list[dict[str, object]], explicit["source_mappings"])
+    new = {name: value for name, value in expanded[-1].items() if name not in BINDING_FIELDS}
+    new["registered_input_id"] = reference
+    return {**addition, "registered_inputs": inputs, "source_mappings": [*old, new]}
 
 
 def add_source_mapping(

@@ -75,9 +75,10 @@ class EDEConfigFlow(ConfigFlow, domain=DOMAIN):
 
 class EDEOptionsFlow(OptionsFlowWithReload):
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        registered = configuration(self.config_entry).registered_inputs is not None
         return self.async_show_menu(
             step_id="init",
-            menu_options=["mapping", "notifications"],
+            menu_options=["notifications"] if registered else ["mapping", "notifications"],
             description_placeholders={"panel_url": f"/{panel_path(self.config_entry.entry_id)}"},
         )
 
@@ -114,6 +115,8 @@ class EDEOptionsFlow(OptionsFlowWithReload):
         errors = {}
         placeholders = {}
         current = configuration(self.config_entry)
+        if current.registered_inputs is not None:
+            return await self.async_step_init()
         if user_input is not None:
             try:
                 candidate = add_source_mapping(self.hass, current.to_dict(), user_input)

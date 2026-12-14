@@ -20,7 +20,13 @@ from . import EDE_VERSION
 from .core.configuration import EDEConfiguration, load_configuration
 from .core.errors import ContractError
 from .core.identifiers import validate_dotted_identifier
-from .mapping import add_source_mapping, numeric_source_options
+from .core.registered_inputs import register_legacy_inputs
+from .mapping import (
+    add_source_mapping,
+    map_registered_input,
+    numeric_source_options,
+    register_numeric_input,
+)
 from .runtime import (
     CONF_DOCUMENT,
     CONF_LOCAL_NOTIFICATIONS,
@@ -91,6 +97,14 @@ def _preview(
     raw = json.dumps(value, allow_nan=False, sort_keys=True, separators=(",", ":"))
     if len(raw) > _LIMIT:
         raise ValueError("Configuration exceeds the size limit")
+    if (
+        current.registered_inputs is not None
+        and isinstance(value, dict)
+        and "registered_inputs" not in value
+    ):
+        if not restoring:
+            raise ValueError("This configuration requires registered input references.")
+        value = register_legacy_inputs(value)
     candidate = load_configuration(value, previous=current)
     if not restoring:
         contents = candidate.to_dict()
@@ -211,6 +225,8 @@ def _reserve_new_outputs(
                 "preview_source",
                 "preview_add_source",
                 "preview_add_input",
+                "preview_register_input",
+                "preview_map_registered",
                 "diagnostic",
                 "acknowledge",
                 "simulate",
@@ -232,6 +248,8 @@ def _reserve_new_outputs(
         probatio.Optional("display_name"): str,
         probatio.Optional("unit"): str,
         probatio.Optional("backup"): str,
+        probatio.Optional("registered_input_id"): str,
+        probatio.Optional("new_mapping"): bool,
         probatio.Optional("backup_entity_attribute"): str,
         probatio.Optional("entity"): str,
         probatio.Optional("entity_attribute"): str,
@@ -262,7 +280,7 @@ async def websocket_panel(
             result = await runtime.status()
         elif operation == "export":
             result = {
-                "document": runtime.document.to_dict(),
+                "document": register_legacy_inputs(runtime.document.to_dict()),
                 "can_restore": CONF_PREVIOUS in entry.options,
             }
         elif operation == "diagnostic":
@@ -288,7 +306,64 @@ async def websocket_panel(
         elif operation == "preview_source":
             document, _, _ = _preview(hass, entry, runtime.document, msg["document"])
             result = runtime.preview(document, msg["identifier"])
+        elif operation == "preview_register_input":
+            addition = register_numeric_input(
+                hass,
+                runtime.document.to_dict(),
+                msg["entity"],
+                msg.get("entity_attribute"),
+                msg["display_name"],
+            )
+            candidate, _, details = _preview(hass, entry, runtime.document, addition)
+            result = {"document": candidate.to_dict(), "details": details}
+        elif operation == "preview_map_registered":
+            creating = msg.get("new_mapping", False)
+            identifier = msg["logical_input"].strip()
+            if "." not in identifier:
+                identifier = f"custom.{identifier}"
+            validate_dotted_identifier(identifier)
+            if creating and any(
+                item.identifier == identifier for item in runtime.document.logical_inputs
+            ):
+                raise ValueError("That mapped input already exists.")
+            if not msg["verified"]:
+                raise ValueError("Confirm the source measures the specified input.")
+            addition = map_registered_input(
+                hass,
+                runtime.document.to_dict(),
+                msg["registered_input_id"],
+                {
+                    "logical_input": identifier,
+                    "display_name": msg.get("display_name"),
+                    "data_type": "number" if creating else None,
+                    "unit": msg.get("unit"),
+                    "source_unit": msg.get("source_unit"),
+                    "measurement_scope": msg["measurement_scope"],
+                    "priority": msg["priority"],
+                    "freshness": msg["freshness"],
+                    "cadence": msg.get("cadence"),
+                    "recovery": msg["recovery"],
+                    "verified": True,
+                },
+                existing_only=not creating,
+            )
+            if creating:
+                new_input = cast(list[dict[str, Any]], addition["logical_inputs"])[-1]
+                publication: dict[str, Any] = new_input.setdefault("publication", {})
+                reserved_ids = {
+                    desc.suggested_entity_id
+                    for desc in describe_configuration(hass, entry, runtime.document)
+                }
+                readable = identifier.removeprefix("custom.").replace(".", "_")
+                registry = er.async_get(hass)
+                publication["suggested_entity_id"] = registry.async_get_available_entity_id(
+                    "sensor", f"ede_sm_{readable}", reserved_entity_ids=reserved_ids
+                )
+            candidate, _, details = _preview(hass, entry, runtime.document, addition)
+            result = {"document": candidate.to_dict(), "details": details}
         elif operation == "preview_add_input":
+            if runtime.document.registered_inputs is not None:
+                raise ValueError("Register sources in Inputs, then open Input mappings.")
             identifier = msg["logical_input"].strip()
             if "." not in identifier:
                 identifier = f"custom.{identifier}"
@@ -341,6 +416,8 @@ async def websocket_panel(
             candidate, _, details = _preview(hass, entry, runtime.document, addition)
             result = {"document": candidate.to_dict(), "details": details}
         elif operation == "preview_add_source":
+            if runtime.document.registered_inputs is not None:
+                raise ValueError("Register sources in Inputs, then open Input mappings.")
             addition = add_source_mapping(
                 hass,
                 runtime.document.to_dict(),

@@ -3,8 +3,10 @@
 from collections.abc import Mapping
 from hashlib import sha256
 from json import dumps
+from typing import cast
 
 from .errors import ConfigurationError
+from .identifiers import validate_domain, validate_entity_id
 
 # Only the upstream binding moves. Selection policy and measurement checks stay on each mapping.
 BINDING_FIELDS = (
@@ -48,6 +50,11 @@ def expand_registered_inputs(document: Mapping[str, object]) -> dict[str, object
             raise ConfigurationError(path, "requires a registered input identifier")
         if identifier in registry:
             raise ConfigurationError(path, "duplicate registered input identifier")
+        for field in ("display_name", "source_unit"):
+            if field in entry:
+                value = entry.pop(field)
+                if not isinstance(value, str) or not value.strip():
+                    raise ConfigurationError(f"{path}.{field}", "must be a nonempty string")
         for field in (*_REQUIRED_FIELDS, *entry):
             if field not in BINDING_FIELDS:
                 raise ConfigurationError(f"{path}.{field}", "unknown registered input field")
@@ -56,6 +63,8 @@ def expand_registered_inputs(document: Mapping[str, object]) -> dict[str, object
                 continue
             if not isinstance(value, str) or not value.strip():
                 raise ConfigurationError(f"{path}.{field}", "must be a nonempty string")
+        validate_domain(cast(str, entry["integration_domain"]), field="integration domain")
+        validate_entity_id(cast(str, entry["entity_id"]))
         registry[identifier] = entry
 
     mappings = _entries(result.get("source_mappings", []), "$.source_mappings")
@@ -68,6 +77,21 @@ def expand_registered_inputs(document: Mapping[str, object]) -> dict[str, object
             raise ConfigurationError(f"{path}.registered_input_id", "unknown registered input")
         mapping.update(registry[reference])
     result["source_mappings"] = mappings
+    return result
+
+
+def registered_binding(
+    binding: dict[str, object], *, label: str | None = None, unit: str | None = None
+) -> dict[str, object]:
+    """Build one raw input from its upstream binding and optional display metadata."""
+    result = {
+        "identifier": _binding_id(binding),
+        **{key: value for key, value in binding.items() if value is not None},
+    }
+    if label:
+        result["display_name"] = label
+    if unit:
+        result["source_unit"] = unit
     return result
 
 
@@ -88,7 +112,7 @@ def register_legacy_inputs(document: Mapping[str, object]) -> dict[str, object]:
         identifier = _binding_id(binding)
         registry.setdefault(
             identifier,
-            {"identifier": identifier, **{k: v for k, v in binding.items() if v is not None}},
+            registered_binding(binding),
         )
         mapping["registered_input_id"] = identifier
     result["registered_inputs"] = list(registry.values())

@@ -25,9 +25,9 @@ from .contracts import (
 from .dependencies import validate_feedback
 from .errors import ConfigurationError, ContractError
 from .identifiers import validate_domain, validate_entity_id
-from .json_value import FrozenJsonObject, freeze_json, thaw_json
+from .json_value import FrozenJsonArray, FrozenJsonObject, freeze_json, thaw_json
 from .normalization import compatible_units
-from .registered_inputs import expand_registered_inputs
+from .registered_inputs import BINDING_FIELDS, expand_registered_inputs
 from .version import CONFIGURATION_SCHEMA_VERSION
 
 
@@ -51,9 +51,31 @@ class EDEConfiguration:
     source_mappings: tuple[SourceMapping, ...]
     rules: tuple[FrozenJsonObject, ...] = ()
     assurance: AssuranceSettings = field(default_factory=AssuranceSettings)
+    registered_inputs: FrozenJsonArray | None = field(default=None, compare=False)
+    registered_references: tuple[str, ...] = field(default=(), compare=False)
 
     def to_dict(self) -> dict[str, object]:
-        """Return a stable JSON-serializable representation."""
+        """Preserve explicit input references and the independent input registry on save."""
+        result = self.to_runtime_dict()
+        if self.registered_inputs is not None:
+            result["registered_inputs"] = thaw_json(self.registered_inputs)
+            result["source_mappings"] = [
+                {
+                    **{
+                        key: item
+                        for key, item in _source_mapping_to_dict(mapping).items()
+                        if key not in BINDING_FIELDS
+                    },
+                    "registered_input_id": reference,
+                }
+                for mapping, reference in zip(
+                    self.source_mappings, self.registered_references, strict=True
+                )
+            ]
+        return result
+
+    def to_runtime_dict(self) -> dict[str, object]:
+        """Return the expanded legacy view used by source-observation code."""
         return {
             "schema_version": self.schema_version,
             "revision": self.revision,
@@ -630,7 +652,17 @@ def load_configuration(
     value: object, *, previous: EDEConfiguration | None = None
 ) -> EDEConfiguration:
     """Validate an untrusted configuration without activating it."""
-    root = expand_registered_inputs(_object(value, "$"))
+    original = _object(value, "$")
+    root = expand_registered_inputs(original)
+    registered_inputs = (
+        freeze_json(original["registered_inputs"]) if "registered_inputs" in original else None
+    )
+    references: tuple[str, ...] = ()
+    if isinstance(registered_inputs, FrozenJsonArray):
+        references = tuple(
+            _string(_object(item, "$.source_mappings")["registered_input_id"], "$.source_mappings")
+            for item in _list(original.get("source_mappings", []), "$.source_mappings")
+        )
     _strict_keys(
         root,
         {
@@ -673,6 +705,10 @@ def load_configuration(
             )
         ),
         assurance=_assurance(root.get("assurance", {})),
+        registered_inputs=registered_inputs
+        if isinstance(registered_inputs, FrozenJsonArray)
+        else None,
+        registered_references=references,
     )
     _validate_semantics(configuration)
     if configuration.assurance.published_inputs - {
