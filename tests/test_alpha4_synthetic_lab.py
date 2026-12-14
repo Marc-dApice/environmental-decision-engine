@@ -1,7 +1,7 @@
 from custom_components.ede.synthetic_lab import SyntheticLab
 
 
-def test_synthetic_lab_freeze_failover_total_loss_and_recovery():
+def test_synthetic_lab_freeze_failover_total_loss_and_recovery() -> None:
     lab = SyntheticLab()
     assert lab.apply("status")["active_source"] == "lab.primary"
     assert lab.apply("freeze", "primary")["active_source"] == "lab.primary"

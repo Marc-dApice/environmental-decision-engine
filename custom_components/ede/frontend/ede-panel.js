@@ -35,6 +35,7 @@ function numericSourcePicker(readStates, label) {
   search.placeholder = "Friendly name or entity ID";
   search.autocomplete = "off";
   const select = element("select");
+  select.setAttribute("aria-label", label);
   wrapper.append(field(`Search ${label.toLowerCase()}`, search), field(label, select));
   let selected;
   const render = () => {
@@ -571,6 +572,7 @@ class EDEMonitoringPanel extends HTMLElement {
       return block;
     }
     const source = element("select");
+    source.setAttribute("aria-label", "Registered input");
     const placeholder = element("option", "Choose a registered input");
     placeholder.value = "";
     source.append(placeholder);

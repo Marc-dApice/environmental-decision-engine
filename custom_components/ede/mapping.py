@@ -63,7 +63,7 @@ def register_numeric_input(
     incoming = numeric_source_options(hass, entity, attribute)
     registered = er.async_get(hass).async_get(entity)
     canonical = registered.entity_id if registered else entity
-    binding = {
+    binding: dict[str, object] = {
         "entity_id": canonical,
         "integration_domain": registered.platform if registered else canonical.split(".", 1)[0],
         "registry_id": registered.id if registered else None,

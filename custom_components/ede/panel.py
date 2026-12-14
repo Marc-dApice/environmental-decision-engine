@@ -404,13 +404,13 @@ async def websocket_panel(
             # Store the allocated suggestion only on inputs created through this flow.
             # Existing inputs keep their original descriptor and registry identity.
             new_input = cast(list[dict[str, Any]], addition["logical_inputs"])[-1]
-            publication: dict[str, Any] = new_input.setdefault("publication", {})
+            legacy_publication: dict[str, Any] = new_input.setdefault("publication", {})
             reserved_ids = {
                 desc.suggested_entity_id
                 for desc in describe_configuration(hass, entry, runtime.document)
             }
             readable = identifier.removeprefix("custom.").replace(".", "_")
-            publication["suggested_entity_id"] = registry.async_get_available_entity_id(
+            legacy_publication["suggested_entity_id"] = registry.async_get_available_entity_id(
                 "sensor", f"ede_sm_{readable}", reserved_entity_ids=reserved_ids
             )
             candidate, _, details = _preview(hass, entry, runtime.document, addition)

@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import cast
 
 import pytest
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
 
 from custom_components.ede.core.configuration import load_configuration
 from custom_components.ede.core.errors import ConfigurationError
