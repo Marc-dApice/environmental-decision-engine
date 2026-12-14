@@ -3,6 +3,12 @@
 All notable changes will be documented here. Versions follow Semantic Versioning while Home
 Assistant compatibility is documented separately.
 
+## v0.1.0-alpha.6
+
+- Register a Home Assistant entity state or one scalar attribute as a separate EDE input. The picker searches by friendly name and entity ID.
+- Assign primary and backup sources in Input mappings using registered inputs only. Existing mappings remain readable and retain their IDs.
+- Back up Home Assistant before upgrading. Once the registered-input format is saved, restore the matching pre-upgrade backup to roll back.
+
 ## v0.1.0-alpha.4
 
 - Preview a new input directly beneath its button. Allocate readable IDs for new mapped sensors without renaming existing entities.

@@ -1,8 +1,8 @@
 """Independently tracked EDE component releases."""
 
 # Version tracking begins with this readout; these are not historical release numbers.
-INTEGRATION_LAYER_VERSION = "1.0.0"
-MAPPING_LAYER_VERSION = "1.0.0"
+INTEGRATION_LAYER_VERSION = "1.1.0"
+MAPPING_LAYER_VERSION = "1.1.0"
 FAULT_SIMULATOR_VERSION = "1.0.0"
 
 
