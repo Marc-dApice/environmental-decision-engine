@@ -637,6 +637,8 @@ async def browser_add_backup(
         )
         assert weather["entity_attribute"] == "temperature"
         assert weather["display_name"] == "Local BOM test", weather
+        await page.goto(f"{url}/ede-{entry_id.lower()}")
+        await page.get_by_role("button", name="Inputs", exact=True).click()
         await page.get_by_role("cell", name="Local BOM test", exact=True).wait_for(timeout=15000)
         await page.get_by_role("button", name="Input mappings", exact=True).click()
         await page.get_by_role("heading", name="Add a backup source").wait_for(timeout=15000)

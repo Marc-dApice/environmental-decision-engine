@@ -210,6 +210,8 @@ class EDEMonitoringPanel extends HTMLElement {
     this.#renderVersions(value?.config?.versions);
     if (next && next !== this.#entry) {
       this.#entry = next;
+      const previousTab = sessionStorage.getItem(`ede-tab:${next}`);
+      if (TABS.includes(previousTab)) this.#tab = previousTab;
       this.#inputsDocument = undefined;
       this.#draft = undefined;
       this.#candidate = undefined;
@@ -239,6 +241,10 @@ class EDEMonitoringPanel extends HTMLElement {
       if (this.#tab === "Inputs") {
         const {document} = await this.#request("export");
         this.#inputsDocument = document;
+      } else if (["Settings", "Input mappings"].includes(this.#tab) && !this.#draft) {
+        const {document} = await this.#request("export");
+        this.#draft = document;
+        this.#selectedInput = document.logical_inputs[0]?.identifier;
       }
       this.#render();
     });
@@ -272,6 +278,7 @@ class EDEMonitoringPanel extends HTMLElement {
     for (const tab of TABS) {
       const control = button(tab, () => {
         this.#tab = tab;
+        if (this.#entry) sessionStorage.setItem(`ede-tab:${this.#entry}`, tab);
         this.#render();
         if (tab === "Inputs") void this.#refresh();
           if (tab === "Fault simulation") void this._simulationRefresh();
