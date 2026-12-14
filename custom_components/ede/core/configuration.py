@@ -27,6 +27,7 @@ from .errors import ConfigurationError, ContractError
 from .identifiers import validate_domain, validate_entity_id
 from .json_value import FrozenJsonObject, freeze_json, thaw_json
 from .normalization import compatible_units
+from .registered_inputs import expand_registered_inputs
 from .version import CONFIGURATION_SCHEMA_VERSION
 
 
@@ -629,7 +630,7 @@ def load_configuration(
     value: object, *, previous: EDEConfiguration | None = None
 ) -> EDEConfiguration:
     """Validate an untrusted configuration without activating it."""
-    root = _object(value, "$")
+    root = expand_registered_inputs(_object(value, "$"))
     _strict_keys(
         root,
         {

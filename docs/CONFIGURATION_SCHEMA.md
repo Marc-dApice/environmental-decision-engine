@@ -104,3 +104,12 @@ retain their meaning. No aliases are generated. Expanded C exports include the a
 block. Keep the original document for rollback to an older reader that rejects new fields.
 The SQLite history migration is independent of the configuration version.
 
+## Registered upstream inputs (development)
+
+An opt-in document may declare `registered_inputs`. Its source mappings must use
+`registered_input_id` and cannot also carry a direct entity binding. An upstream
+registration owns the HA entity, integration, optional registry identity and value
+and timestamp attributes. Mapping-specific precedence, freshness, eligibility and
+measurement checks stay on the mapping. Import expands references for the existing
+runtime; legacy documents still load and the normal editor still writes legacy v1.
+The migration helper is for offline conversion and is not yet enabled on upgrade.

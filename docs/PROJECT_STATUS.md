@@ -134,3 +134,13 @@ was reviewed read-only.
 Recover the sandbox-verified runtime over the published alpha.2 baseline. The candidate adds readable new sensor IDs, inline preview, and an opt-in synthetic lab. Live production telemetry and physical control are outside this package. Sandbox Marketplace upgrade and rollback are separate acceptance gates.
 
 Standards: b98a2455a2c4335e93c36ec255d4f883eee20a91.
+
+## Registered inputs development slice
+
+Built against alpha.5 for Home Assistant Core 2026.12.2. The portable
+configuration loader accepts explicit references and rejects direct bindings in
+registered documents; legacy documents remain compatible. The helper preserves
+source IDs and all existing mapping policy. Editor adoption and native upgrade,
+Recorder identity/history, and rollback acceptance remain unverified. No
+deployment or production access. Canonical HA standards revision
+`b98a2455a2c4335e93c36ec255d4f883eee20a91` (integrations, frontend, quality-testing).

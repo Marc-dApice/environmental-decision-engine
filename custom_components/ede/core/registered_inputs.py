@@ -1,0 +1,97 @@
+"""Compatibility adapter for explicitly registered Home Assistant inputs."""
+
+from collections.abc import Mapping
+from hashlib import sha256
+from json import dumps
+
+from .errors import ConfigurationError
+
+# Only the upstream binding moves. Selection policy and measurement checks stay on each mapping.
+BINDING_FIELDS = (
+    "integration_domain",
+    "entity_id",
+    "registry_id",
+    "entity_attribute",
+    "timestamp_attribute",
+)
+_REQUIRED_FIELDS = BINDING_FIELDS[:2]
+
+
+def _entries(value: object, path: str) -> list[dict[str, object]]:
+    if not isinstance(value, list):
+        raise ConfigurationError(path, "must be an array")
+    entries: list[dict[str, object]] = []
+    for index, entry in enumerate(value):
+        if not isinstance(entry, dict) or any(not isinstance(key, str) for key in entry):
+            raise ConfigurationError(f"{path}[{index}]", "must be an object with string keys")
+        entries.append(dict(entry))
+    return entries
+
+
+def _binding_id(binding: dict[str, object]) -> str:
+    # Hash the canonical binding rather than the mapping ID so it can be reused.
+    key = dumps([binding.get(field) for field in BINDING_FIELDS], separators=(",", ":"))
+    return f"ha.input_{sha256(key.encode()).hexdigest()}"
+
+
+def expand_registered_inputs(document: Mapping[str, object]) -> dict[str, object]:
+    """Resolve explicit references into the existing runtime format without mutating input."""
+    result = dict(document)
+    if "registered_inputs" not in result:
+        return result
+
+    registry: dict[str, dict[str, object]] = {}
+    for index, entry in enumerate(_entries(result.pop("registered_inputs"), "$.registered_inputs")):
+        path = f"$.registered_inputs[{index}]"
+        identifier = entry.pop("identifier", None)
+        if not isinstance(identifier, str) or not identifier.strip():
+            raise ConfigurationError(path, "requires a registered input identifier")
+        if identifier in registry:
+            raise ConfigurationError(path, "duplicate registered input identifier")
+        for field in (*_REQUIRED_FIELDS, *entry):
+            if field not in BINDING_FIELDS:
+                raise ConfigurationError(f"{path}.{field}", "unknown registered input field")
+            value = entry.get(field)
+            if value is None and field not in _REQUIRED_FIELDS:
+                continue
+            if not isinstance(value, str) or not value.strip():
+                raise ConfigurationError(f"{path}.{field}", "must be a nonempty string")
+        registry[identifier] = entry
+
+    mappings = _entries(result.get("source_mappings", []), "$.source_mappings")
+    for index, mapping in enumerate(mappings):
+        path = f"$.source_mappings[{index}]"
+        if any(field in mapping for field in BINDING_FIELDS):
+            raise ConfigurationError(path, "direct entity binding bypasses the input registry")
+        reference = mapping.pop("registered_input_id", None)
+        if not isinstance(reference, str) or reference not in registry:
+            raise ConfigurationError(f"{path}.registered_input_id", "unknown registered input")
+        mapping.update(registry[reference])
+    result["source_mappings"] = mappings
+    return result
+
+
+def register_legacy_inputs(document: Mapping[str, object]) -> dict[str, object]:
+    """Produce the explicit format from a validated legacy document without changing policy."""
+    if "registered_inputs" in document:
+        expand_registered_inputs(document)
+        return dict(document)
+
+    result = dict(document)
+    registry: dict[str, dict[str, object]] = {}
+    mappings = _entries(result.get("source_mappings", []), "$.source_mappings")
+    for index, mapping in enumerate(mappings):
+        path = f"$.source_mappings[{index}]"
+        binding = {field: mapping.pop(field) for field in BINDING_FIELDS if field in mapping}
+        if any(value is not None and not isinstance(value, str) for value in binding.values()):
+            raise ConfigurationError(path, "legacy binding fields must be strings or null")
+        identifier = _binding_id(binding)
+        registry.setdefault(
+            identifier,
+            {"identifier": identifier, **{k: v for k, v in binding.items() if v is not None}},
+        )
+        mapping["registered_input_id"] = identifier
+    result["registered_inputs"] = list(registry.values())
+    result["source_mappings"] = mappings
+    expand_registered_inputs(result)
+    return result

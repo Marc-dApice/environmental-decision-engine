@@ -143,3 +143,7 @@ consumers configured for shadow mode.
 
 EVChargo Connect interoperability and any physical execution require separate owner authority.
 
+## Registered source bindings (in development)
+
+- [x] Opt-in input registry, strict references, and tested legacy conversion.
+- [ ] Registry-first editor, native config-entry upgrade/rollback, and sandbox acceptance.

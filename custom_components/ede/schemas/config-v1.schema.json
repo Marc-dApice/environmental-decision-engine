@@ -16,6 +16,10 @@
       "type": "array",
       "items": { "$ref": "#/$defs/logicalInput" }
     },
+    "registered_inputs": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/registeredInput" }
+    },
     "source_mappings": {
       "type": "array",
       "items": { "$ref": "#/$defs/sourceMapping" }
@@ -39,7 +43,47 @@
       "maxItems": 0
     }
   },
+  "if": { "required": ["registered_inputs"] },
+  "then": {
+    "properties": {
+      "source_mappings": {
+        "items": {
+          "required": ["registered_input_id"],
+          "properties": {
+            "integration_domain": false,
+            "entity_id": false,
+            "registry_id": false,
+            "entity_attribute": false,
+            "timestamp_attribute": false
+          }
+        }
+      }
+    }
+  },
+  "else": {
+    "properties": {
+      "source_mappings": {
+        "items": {
+          "required": ["integration_domain", "entity_id"],
+          "properties": { "registered_input_id": false }
+        }
+      }
+    }
+  },
   "$defs": {
+    "registeredInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["identifier", "integration_domain", "entity_id"],
+      "properties": {
+        "identifier": { "type": "string", "minLength": 1 },
+        "integration_domain": { "$ref": "#/$defs/slug" },
+        "entity_id": { "$ref": "#/$defs/entityId" },
+        "registry_id": { "type": ["string", "null"], "minLength": 1 },
+        "entity_attribute": { "type": ["string", "null"], "minLength": 1 },
+        "timestamp_attribute": { "type": ["string", "null"], "minLength": 1 }
+      }
+    },
     "slug": {
       "type": "string",
       "pattern": "^[a-z][a-z0-9_]*$"
@@ -162,13 +206,12 @@
         "identifier",
         "logical_input_id",
         "physical_source_id",
-        "integration_domain",
-        "entity_id",
         "data_type",
         "measurement_boundary"
       ],
       "properties": {
         "identifier": { "$ref": "#/$defs/dottedIdentifier" },
+        "registered_input_id": { "type": "string", "minLength": 1 },
         "logical_input_id": { "$ref": "#/$defs/dottedIdentifier" },
         "physical_source_id": { "$ref": "#/$defs/dottedIdentifier" },
         "integration_domain": { "$ref": "#/$defs/slug" },
