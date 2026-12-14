@@ -254,6 +254,16 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
                 "temperature_unit": "°C",
             },
         )
+        hass.states.async_set(
+            "climate.synthetic_ac",
+            "cool",
+            {
+                "friendly_name": "Synthetic air conditioner",
+                "hvac_modes": ["heat", "cool", "off"],
+                "fan_modes": ["auto", "low", "high"],
+                "fan_mode": "auto",
+            },
+        )
         await browser_add_backup(hass, endpoint, port, token, entry.entry_id, owner.id)
         quick_document = entry.options["document"]
         quick_sources = [
@@ -690,6 +700,82 @@ async def browser_add_backup(
             "Verified registered weather input, backup and new mapped output in Chromium",
             flush=True,
         )
+        climate = "climate.synthetic_ac"
+        for count, label, attribute in ((3, "AC mode", ""), (4, "Fan mode", "fan_mode")):
+            await page.goto(f"{url}/ede-{entry_id.lower()}")
+            await page.get_by_role("button", name="Inputs", exact=True).click()
+            await page.get_by_role("button", name="Add Input", exact=True).click()
+            await page.get_by_label("Input name", exact=True).fill(label)
+            await page.get_by_label("Search home assistant reading", exact=True).fill(climate)
+            await page.get_by_label("Home Assistant reading", exact=True).select_option(climate)
+            await page.get_by_label("State or attribute", exact=True).select_option(attribute)
+            await page.get_by_role("button", name="Preview registration", exact=True).click()
+            await page.get_by_role("button", name="Register input", exact=True).click()
+            await wait_for(
+                lambda count=count: (
+                    (entry := hass.config_entries.async_get_entry(entry_id)) is not None
+                    and entry.state.value == "loaded"
+                    and len(entry.options["document"]["registered_inputs"]) == count
+                ),
+                f"{label} registered separately",
+            )
+
+        entry = hass.config_entries.async_get_entry(entry_id)
+        assert entry is not None
+        registered = {
+            row["display_name"]: row
+            for row in entry.options["document"]["registered_inputs"]
+            if row["entity_id"] == climate
+        }
+        assert registered["AC mode"].get("entity_attribute") is None
+        assert registered["Fan mode"]["entity_attribute"] == "fan_mode"
+        for count, label, target in ((4, "AC mode", "hvac_mode"), (5, "Fan mode", "fan_mode")):
+            await page.goto(f"{url}/ede-{entry_id.lower()}")
+            await page.get_by_role("button", name="Input mappings", exact=True).click()
+            await page.get_by_role("button", name="New mapped input", exact=True).click()
+            form = page.locator(".new-mapping")
+            await form.get_by_label("Registered input", exact=True).select_option(
+                registered[label]["identifier"]
+            )
+            await form.get_by_label("Mapped input name", exact=True).fill(label)
+            await form.get_by_label("Mapped input ID", exact=True).fill(target)
+            await form.get_by_label("Measurement scope", exact=True).fill(
+                "synthetic air conditioner"
+            )
+            await form.get_by_label("Distinct observations before recovery", exact=True).fill("1")
+            await form.get_by_label(
+                "I verified this source measures the same input and scope"
+            ).check()
+            await form.get_by_role("button", name="Preview mapped input").click()
+            await form.get_by_role("button", name="Save mapped input").click()
+            await wait_for(
+                lambda count=count: (
+                    (entry := hass.config_entries.async_get_entry(entry_id)) is not None
+                    and entry.state.value == "loaded"
+                    and len(entry.options["document"]["source_mappings"]) == count
+                ),
+                f"{label} mapped as its own output",
+            )
+
+        hass.states.async_set(
+            climate,
+            "heat",
+            {
+                "friendly_name": "Synthetic air conditioner",
+                "hvac_modes": ["heat", "cool", "off"],
+                "fan_modes": ["auto", "low", "high"],
+                "fan_mode": "low",
+            },
+        )
+        await wait_for(
+            lambda: hass.states.is_state("sensor.ede_sm_hvac_mode", "heat")
+            and hass.states.is_state("sensor.ede_sm_fan_mode", "low"),
+            "distinct HVAC state and fan attribute on the resolved sensors",
+        )
+        print(
+            "Verified independent categorical HVAC state and fan attribute in Chromium", flush=True
+        )
+
         await context.close()
         await browser.close()
 

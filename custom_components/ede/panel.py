@@ -356,8 +356,9 @@ async def websocket_panel(
                 }
                 readable = identifier.removeprefix("custom.").replace(".", "_")
                 registry = er.async_get(hass)
+                platform = "binary_sensor" if new_input["data_type"] == "boolean" else "sensor"
                 publication["suggested_entity_id"] = registry.async_get_available_entity_id(
-                    "sensor", f"ede_sm_{readable}", reserved_entity_ids=reserved_ids
+                    platform, f"ede_sm_{readable}", reserved_entity_ids=reserved_ids
                 )
             candidate, _, details = _preview(hass, entry, runtime.document, addition)
             result = {"document": candidate.to_dict(), "details": details}

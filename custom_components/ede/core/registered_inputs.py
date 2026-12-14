@@ -5,6 +5,7 @@ from hashlib import sha256
 from json import dumps
 from typing import cast
 
+from .contracts import DataType
 from .errors import ConfigurationError
 from .identifiers import validate_domain, validate_entity_id
 
@@ -43,6 +44,7 @@ def expand_registered_inputs(document: Mapping[str, object]) -> dict[str, object
         return result
 
     registry: dict[str, dict[str, object]] = {}
+    types: dict[str, str] = {}
     for index, entry in enumerate(_entries(result.pop("registered_inputs"), "$.registered_inputs")):
         path = f"$.registered_inputs[{index}]"
         identifier = entry.pop("identifier", None)
@@ -55,6 +57,20 @@ def expand_registered_inputs(document: Mapping[str, object]) -> dict[str, object
                 value = entry.pop(field)
                 if not isinstance(value, str) or not value.strip():
                     raise ConfigurationError(f"{path}.{field}", "must be a nonempty string")
+        kind = entry.pop("data_type", None)
+        allowed = entry.pop("allowed_values", None)
+        if kind is not None:
+            if not isinstance(kind, str) or kind not in {item.value for item in DataType}:
+                raise ConfigurationError(f"{path}.data_type", "invalid reading type")
+            types[identifier] = kind
+        if (allowed is not None or kind == DataType.CATEGORICAL.value) and (
+            kind != DataType.CATEGORICAL.value
+            or not isinstance(allowed, list)
+            or not allowed
+            or any(not isinstance(item, str) or not item.strip() for item in allowed)
+            or len(set(allowed)) != len(allowed)
+        ):
+            raise ConfigurationError(f"{path}.allowed_values", "invalid category options")
         for field in (*_REQUIRED_FIELDS, *entry):
             if field not in BINDING_FIELDS:
                 raise ConfigurationError(f"{path}.{field}", "unknown registered input field")
@@ -75,6 +91,8 @@ def expand_registered_inputs(document: Mapping[str, object]) -> dict[str, object
         reference = mapping.pop("registered_input_id", None)
         if not isinstance(reference, str) or reference not in registry:
             raise ConfigurationError(f"{path}.registered_input_id", "unknown registered input")
+        if reference in types and mapping.get("data_type") != types[reference]:
+            raise ConfigurationError(f"{path}.data_type", "does not match the registered input")
         mapping.update(registry[reference])
     result["source_mappings"] = mappings
     return result

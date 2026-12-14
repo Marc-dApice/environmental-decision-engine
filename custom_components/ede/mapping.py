@@ -11,6 +11,7 @@ from homeassistant.helpers import entity_registry as er
 
 from .core.contracts import DataType
 from .core.errors import ContractError
+from .core.identifiers import validate_entity_id
 from .core.registered_inputs import (
     BINDING_FIELDS,
     expand_registered_inputs,
@@ -52,6 +53,96 @@ def numeric_source_options(
     raise ContractError("Choose an existing sensor or an available weather temperature.")
 
 
+_METADATA_ATTRIBUTES = frozenset(
+    {
+        "friendly_name",
+        "icon",
+        "entity_picture",
+        "device_class",
+        "state_class",
+        "unit_of_measurement",
+        "temperature_unit",
+        "supported_features",
+        "attribution",
+    }
+)
+
+
+def registered_reading_options(
+    hass: HomeAssistant, entity: str, attribute: str | None
+) -> dict[str, Any]:
+    """Infer a scalar reading contract without using display metadata as an observation."""
+    validate_entity_id(entity)
+    state = hass.states.get(entity)
+    if state is None or state.state in ("unknown", "unavailable"):
+        if (
+            attribute is None
+            and entity.startswith("sensor.")
+            and (state is not None or er.async_get(hass).async_get(entity) is not None)
+        ):
+            return {}
+        raise ContractError("Choose an entity with an available reading.")
+    domain = entity.split(".", 1)[0]
+    attrs = state.attributes
+    if attribute in _METADATA_ATTRIBUTES:
+        raise ContractError("Choose a scalar reading, not Home Assistant display metadata.")
+    raw = state.state if attribute is None else attrs.get(attribute)
+    if not isinstance(raw, bool | str | int | float) or (isinstance(raw, str) and not raw.strip()):
+        raise ContractError("Choose an entity state or a scalar attribute.")
+    if (domain, attribute) == ("weather", "temperature"):
+        return {"data_type": "number", **numeric_source_options(hass, entity, attribute)}
+
+    options_key = (
+        "hvac_modes"
+        if domain == "climate" and attribute is None
+        else "fan_modes"
+        if domain == "climate" and attribute == "fan_mode"
+        else "options"
+        if attribute is None
+        else f"{attribute}s"
+    )
+    declared = attrs.get(options_key)
+    if (
+        isinstance(raw, str)
+        and isinstance(declared, list | tuple)
+        and all(isinstance(value, str) and value.strip() for value in declared)
+        and raw in declared
+    ):
+        return {"data_type": "categorical", "allowed_values": sorted(set(declared))}
+    if isinstance(raw, bool) or (
+        attribute is None and domain == "binary_sensor" and raw in ("on", "off")
+    ):
+        return {"data_type": "boolean"}
+    unit = _blank(attrs.get(ATTR_UNIT_OF_MEASUREMENT if attribute is None else f"{attribute}_unit"))
+    if domain == "climate" and attribute in {
+        "temperature",
+        "current_temperature",
+        "target_temp_high",
+        "target_temp_low",
+    }:
+        unit = unit or _blank(attrs.get("temperature_unit"))
+        if unit is None:
+            unit = _blank(hass.config.units.temperature_unit)
+    if isinstance(raw, int | float) or (
+        attribute is None
+        and domain
+        in {
+            "sensor",
+            "number",
+            "input_number",
+        }
+    ):
+        try:
+            numeric = isfinite(float(raw))
+        except (ValueError, OverflowError):
+            numeric = False
+        if numeric:
+            return {"data_type": "number", **({"source_unit": unit} if unit else {})}
+        if isinstance(raw, int | float):
+            raise ContractError("Choose a finite numeric reading.")
+    return {"data_type": "text"}
+
+
 def register_numeric_input(
     hass: HomeAssistant,
     document: dict[str, object],
@@ -60,14 +151,14 @@ def register_numeric_input(
     display_name: str,
 ) -> dict[str, object]:
     """Register one upstream reading without creating an output or priority."""
-    incoming = numeric_source_options(hass, entity, attribute)
+    incoming = registered_reading_options(hass, entity, attribute)
     registered = er.async_get(hass).async_get(entity)
     canonical = registered.entity_id if registered else entity
     binding: dict[str, object] = {
         "entity_id": canonical,
         "integration_domain": registered.platform if registered else canonical.split(".", 1)[0],
         "registry_id": registered.id if registered else None,
-        "entity_attribute": incoming.get("entity_attribute"),
+        "entity_attribute": attribute,
     }
     explicit = register_legacy_inputs(document)
     inputs = cast(list[dict[str, object]], explicit["registered_inputs"])
@@ -77,13 +168,15 @@ def register_numeric_input(
         )
         if same_entity and row.get("entity_attribute") == binding["entity_attribute"]:
             raise ContractError("That reading is already registered; use it in Input mappings.")
-    state = hass.states.get(canonical)
-    state_unit = state.attributes.get(ATTR_UNIT_OF_MEASUREMENT) if state is not None else None
-    unit = incoming.get("source_unit") or _blank(state_unit)
+    unit = incoming.get("source_unit")
+    if attribute is None and not incoming and (state := hass.states.get(canonical)) is not None:
+        unit = _blank(state.attributes.get(ATTR_UNIT_OF_MEASUREMENT))
     title = display_name.strip()
     if not title:
         raise ContractError("Enter an input name.")
-    explicit["registered_inputs"] = [*inputs, registered_binding(binding, label=title, unit=unit)]
+    row = registered_binding(binding, label=title, unit=unit)
+    row.update({key: incoming[key] for key in ("data_type", "allowed_values") if key in incoming})
+    explicit["registered_inputs"] = [*inputs, row]
     return explicit
 
 
@@ -104,11 +197,14 @@ def map_registered_input(
     entity = cast(str, binding["entity_id"])
     registry_id = cast(str | None, binding.get("registry_id"))
     registered = er.async_get(hass).async_get(registry_id) if registry_id else None
+    kind = binding.get("data_type")
     addition = add_source_mapping(
         hass,
         expand_registered_inputs(explicit),
         {
             **data,
+            "data_type": kind or data.get("data_type"),
+            "allowed_values": binding.get("allowed_values") if not existing_only else None,
             "entity": registered.entity_id if registered else entity,
             "entity_attribute": binding.get("entity_attribute"),
             "timestamp_attribute": binding.get("timestamp_attribute"),
@@ -219,11 +315,15 @@ def _new_logical_input(
         "unit": unit,
         "measurement_semantics": semantics,
         "measurement_scope": str(data["measurement_scope"]).strip(),
-        "allowed_values": [
-            item.strip()
-            for item in str(data.get("allowed_values") or "").split(",")
-            if item.strip()
-        ],
+        "allowed_values": (
+            data["allowed_values"]
+            if isinstance(data.get("allowed_values"), list)
+            else [
+                item.strip()
+                for item in str(data.get("allowed_values") or "").split(",")
+                if item.strip()
+            ]
+        ),
     }
     state = hass.states.get(entity_id)
     source_unit = _blank(data.get("source_unit"))

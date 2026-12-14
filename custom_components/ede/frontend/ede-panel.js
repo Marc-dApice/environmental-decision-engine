@@ -10,19 +10,36 @@ function element(tag, text, className) {
   return node;
 }
 
+const METADATA_ATTRIBUTES = new Set([
+  "friendly_name", "icon", "entity_picture", "device_class", "state_class",
+  "unit_of_measurement", "temperature_unit", "supported_features", "attribution",
+]);
+
+function scalarAttributes(entity, state) {
+  if (!state || ["unavailable", "unknown"].includes(state.state)) return [];
+  const attrs = state.attributes ?? {};
+  return Object.keys(attrs).filter(key => {
+    const value = attrs[key];
+    if (METADATA_ATTRIBUTES.has(key)) return false;
+    if (entity.startsWith("weather.") && key === "temperature") {
+      return Number.isFinite(value) && ["°C", "°F", "K"].includes(attrs.temperature_unit);
+    }
+    return Number.isFinite(value) || typeof value === "boolean"
+      || (typeof value === "string" && value.trim());
+  }).sort();
+}
+
 function numericSources(states, query = "") {
   const needle = query.trim().toLowerCase();
   return Object.entries(states).flatMap(([entity, state]) => {
-    const attrs = state.attributes ?? {};
-    const name = attrs.friendly_name || entity;
-    const domain = entity.split(".")[0];
-    const weather = domain === "weather"
-      && !["unavailable", "unknown"].includes(state.state)
-      && Number.isFinite(attrs.temperature)
-      && ["°C", "°F", "K"].includes(attrs.temperature_unit);
-    if (domain !== "sensor" && !weather) return [];
-    const attribute = weather ? "temperature" : undefined;
-    const label = `${name} (${entity}${weather ? " · temperature" : ""})`;
+    const available = typeof state.state === "string" && Boolean(state.state.trim())
+      && !["unavailable", "unknown"].includes(state.state);
+    if (!available && !entity.startsWith("sensor.")) return [];
+    const name = state.attributes?.friendly_name || entity;
+    const attributes = scalarAttributes(entity, state);
+    const attribute = entity.startsWith("weather.") && attributes.includes("temperature")
+      ? "temperature" : undefined;
+    const label = `${name} (${entity})`;
     return label.toLowerCase().includes(needle) ? [{entity, attribute, label}] : [];
   }).sort((a, b) => Number(b.entity.toLowerCase() === needle)
     - Number(a.entity.toLowerCase() === needle) || a.label.localeCompare(b.label));
@@ -36,7 +53,11 @@ function numericSourcePicker(readStates, label) {
   search.autocomplete = "off";
   const select = element("select");
   select.setAttribute("aria-label", label);
-  wrapper.append(field(`Search ${label.toLowerCase()}`, search), field(label, select));
+  const reading = element("select");
+  reading.setAttribute("aria-label", "State or attribute");
+  const readingField = field("State or attribute", reading);
+  readingField.hidden = true;
+  wrapper.append(field(`Search ${label.toLowerCase()}`, search), field(label, select), readingField);
   let selected;
   const render = () => {
     const matches = numericSources(readStates(), search.value);
@@ -55,16 +76,28 @@ function numericSourcePicker(readStates, label) {
     select.value = selected?.entity ?? "";
   };
   search.addEventListener("input", render);
+  const changed = () => wrapper.dispatchEvent(new Event("input", {bubbles: true}));
   select.addEventListener("change", () => {
     const option = select.selectedOptions[0];
     selected = select.value && option
       ? {entity: select.value, attribute: option.dataset.attribute, label: option.textContent}
       : undefined;
-    wrapper.dispatchEvent(new Event("input", {bubbles: true}));
+    const state = element("option", "Entity state");
+    state.value = "";
+    reading.replaceChildren(state);
+    for (const key of scalarAttributes(select.value, readStates()[select.value])) {
+      const item = element("option", `Attribute: ${key}`);
+      item.value = key;
+      reading.append(item);
+    }
+    reading.value = selected?.attribute ?? "";
+    readingField.hidden = !selected;
+    changed();
   });
+  reading.addEventListener("change", changed);
   render();
   return {element: wrapper, get value() { return select.value; },
-    get attribute() { return select.selectedOptions[0]?.dataset.attribute; }};
+    get attribute() { return reading.value || undefined; }};
 }
 
 function versionText(version) {
@@ -140,6 +173,7 @@ const STYLE = `
   pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 1rem;
     background: var(--card-background-color); border-radius: .5rem; max-height: 26rem; overflow: auto; }
   textarea { box-sizing: border-box; width: 100%; resize: vertical; }
+  label[hidden] { display: none; }
   label { display: grid; margin-block: .5rem; gap: .35rem; }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(17rem, 100%), 1fr)); gap: .75rem; }
   article, details { padding: .85rem; margin: .5rem 0; background: var(--card-background-color);
@@ -428,10 +462,11 @@ class EDEMonitoringPanel extends HTMLElement {
       this.#main.append(element("p", "No readings are registered yet."));
       return;
     }
-    this.#main.append(dataTable(["Input name", "Home Assistant reading", "Unit"],
+    this.#main.append(dataTable(["Input name", "Home Assistant reading", "Type", "Unit"],
       inputs.map(input => [
         input.display_name || input.entity_id,
-        input.entity_id + (input.entity_attribute ? ` · ${input.entity_attribute}` : ""),
+        input.entity_id + (input.entity_attribute ? ` · ${input.entity_attribute}` : " · state"),
+        input.data_type ?? "Set in mapping",
         input.source_unit ?? "Set in mapping",
       ])));
   }
@@ -456,8 +491,8 @@ class EDEMonitoringPanel extends HTMLElement {
     form.addEventListener("input", invalidate);
     const preview = button("Preview registration", () => {});
     preview.type = "submit";
-    form.append(element("h3", "Add numeric input"),
-      element("p", "Search by friendly name or full entity ID. Weather entities offer their temperature reading."),
+    form.append(element("h3", "Add input"),
+      element("p", "Search by friendly name or entity ID, then choose the entity state or one attribute. A weather entity defaults to temperature when available."),
       field("Input name", name), source.element, preview, feedback,
       button("Cancel adding input", () => { invalidate(); form.remove(); }));
     form.addEventListener("submit", event => {

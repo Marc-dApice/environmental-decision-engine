@@ -17,6 +17,16 @@ def _setup() -> tuple[Mock, dict[str, object]]:
             state="32",
             attributes={"device_class": "temperature", "unit_of_measurement": "°C"},
         ),
+        "climate.synthetic_ac": Mock(
+            state="cool",
+            attributes={
+                "hvac_modes": ["heat", "cool", "off"],
+                "fan_mode": "auto",
+                "fan_modes": ["low", "auto", "high"],
+                "current_temperature": 23,
+                "temperature_unit": "°C",
+            },
+        ),
         "weather.synthetic_local": Mock(
             state="sunny", attributes={"temperature": 31, "temperature_unit": "°C"}
         ),
@@ -87,3 +97,37 @@ def test_duplicate_registration_and_unregistered_mapping_are_rejected() -> None:
         register_numeric_input(hass, document, "sensor.synthetic_home", None, "Another label")
     with pytest.raises(ContractError, match="registered input"):
         map_registered_input(hass, document, "ha.unknown", {}, existing_only=False)
+
+
+def test_climate_state_and_attribute_publish_as_separate_categorical_inputs() -> None:
+    hass, document = _setup()
+    entity = "climate.synthetic_ac"
+    both = register_numeric_input(hass, document, entity, None, "AC mode")
+    both = register_numeric_input(hass, both, entity, "fan_mode", "Fan mode")
+    rows = _rows(both, "registered_inputs")
+    assert len(rows) == 2 and rows[0]["identifier"] != rows[1]["identifier"]
+    common = {
+        "measurement_scope": "synthetic AC",
+        "priority": 10,
+        "freshness": 300,
+        "recovery": 3,
+        "verified": True,
+    }
+    for row, label in zip(rows, ("hvac_mode", "fan_mode"), strict=True):
+        both = map_registered_input(
+            hass,
+            both,
+            cast(str, row["identifier"]),
+            {**common, "logical_input": label},
+            existing_only=False,
+        )
+    validated = load_configuration(both)
+    assert validated.source_mappings[0].entity_attribute is None
+    assert validated.source_mappings[1].entity_attribute == "fan_mode"
+    assert validated.logical_inputs[0].allowed_values == {"cool", "heat", "off"}
+    assert validated.logical_inputs[1].allowed_values == {"auto", "high", "low"}
+    assert load_configuration(validated.to_dict()).to_dict() == validated.to_dict()
+    with pytest.raises(ContractError, match="already registered"):
+        register_numeric_input(hass, both, entity, "fan_mode", "Duplicate")
+    with pytest.raises(ContractError, match="scalar"):
+        register_numeric_input(hass, both, entity, "fan_modes", "List not allowed")
