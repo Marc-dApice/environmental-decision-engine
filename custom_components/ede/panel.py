@@ -20,7 +20,7 @@ from . import EDE_VERSION
 from .core.configuration import EDEConfiguration, load_configuration
 from .core.errors import ContractError
 from .core.identifiers import validate_dotted_identifier
-from .mapping import add_source_mapping
+from .mapping import add_source_mapping, numeric_source_options
 from .runtime import (
     CONF_DOCUMENT,
     CONF_LOCAL_NOTIFICATIONS,
@@ -232,6 +232,7 @@ def _reserve_new_outputs(
         probatio.Optional("display_name"): str,
         probatio.Optional("unit"): str,
         probatio.Optional("backup"): str,
+        probatio.Optional("backup_entity_attribute"): str,
         probatio.Optional("entity"): str,
         probatio.Optional("entity_attribute"): str,
         probatio.Optional("timestamp_attribute"): str,
@@ -297,12 +298,9 @@ async def websocket_panel(
             if not msg["verified"]:
                 raise ValueError("Confirm that the sources measure the specified input.")
             registry = er.async_get(hass)
-            for entity in (msg["entity"], msg.get("backup")):
-                if entity and (
-                    not entity.startswith("sensor.")
-                    or (hass.states.get(entity) is None and registry.async_get(entity) is None)
-                ):
-                    raise ValueError("Choose an existing sensor entity.")
+            primary_options = numeric_source_options(
+                hass, msg["entity"], msg.get("entity_attribute")
+            )
             data = {
                 "logical_input": identifier,
                 "display_name": msg["display_name"],
@@ -315,12 +313,17 @@ async def websocket_panel(
                 "recovery": 3,
                 "verified": True,
             }
-            addition = add_source_mapping(hass, runtime.document.to_dict(), data)
+            addition = add_source_mapping(
+                hass, runtime.document.to_dict(), {**data, **primary_options}
+            )
             if backup := msg.get("backup"):
+                backup_options = numeric_source_options(
+                    hass, backup, msg.get("backup_entity_attribute")
+                )
                 addition = add_source_mapping(
                     hass,
                     addition,
-                    {**data, "entity": backup, "priority": 100},
+                    {**data, "entity": backup, "priority": 100, **backup_options},
                     existing_only=True,
                 )
             # Store the allocated suggestion only on inputs created through this flow.

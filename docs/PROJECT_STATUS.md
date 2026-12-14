@@ -144,3 +144,8 @@ source IDs and all existing mapping policy. Editor adoption and native upgrade,
 Recorder identity/history, and rollback acceptance remain unverified. No
 deployment or production access. Canonical HA standards revision
 `b98a2455a2c4335e93c36ec255d4f883eee20a91` (integrations, frontend, quality-testing).
+
+The Add numeric input picker searches by friendly name and entity ID. A weather
+entity with a valid current temperature offers its temperature attribute, not its
+forecast state. Local tests cover search and binding; native sandbox UI adoption
+and release are not yet verified.

@@ -2,6 +2,7 @@
 
 import re
 from copy import deepcopy
+from math import isfinite
 from typing import Any, cast
 
 from homeassistant.const import ATTR_DEVICE_CLASS, ATTR_UNIT_OF_MEASUREMENT
@@ -13,6 +14,36 @@ from .core.errors import ContractError
 
 _TEMPERATURE_UNITS = frozenset({"°C", "°F", "K"})
 _IDENTIFIER_TOKEN = re.compile(r"[^a-z0-9]+")
+
+
+def numeric_source_options(
+    hass: HomeAssistant, entity_id: str, attribute: str | None
+) -> dict[str, str]:
+    """Validate a quick-picker binding without suspending ordinary sensor failover."""
+    state = hass.states.get(entity_id)
+    if (
+        entity_id.startswith("sensor.")
+        and attribute is None
+        and (state is not None or er.async_get(hass).async_get(entity_id) is not None)
+    ):
+        return {}
+    if (
+        entity_id.startswith("weather.")
+        and attribute == "temperature"
+        and state is not None
+        and state.state not in ("unavailable", "unknown")
+    ):
+        reading = state.attributes.get("temperature")
+        unit = state.attributes.get("temperature_unit")
+        if (
+            isinstance(reading, (int, float))
+            and not isinstance(reading, bool)
+            and isfinite(reading)
+            and isinstance(unit, str)
+            and unit in _TEMPERATURE_UNITS
+        ):
+            return {"entity_attribute": attribute, "source_unit": unit}
+    raise ContractError("Choose an existing sensor or an available weather temperature.")
 
 
 def add_source_mapping(
@@ -126,7 +157,10 @@ def _new_logical_input(
         and unit in _TEMPERATURE_UNITS
         and source_unit in _TEMPERATURE_UNITS
         and state is not None
-        and state.attributes.get(ATTR_DEVICE_CLASS) == "temperature"
+        and (
+            state.attributes.get(ATTR_DEVICE_CLASS) == "temperature"
+            or (entity_id.startswith("weather.") and data.get("entity_attribute") == "temperature")
+        )
     ):
         logical.update(
             measurement_semantics="temperature",

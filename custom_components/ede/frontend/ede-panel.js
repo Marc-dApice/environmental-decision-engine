@@ -10,6 +10,62 @@ function element(tag, text, className) {
   return node;
 }
 
+function numericSources(states, query = "") {
+  const needle = query.trim().toLowerCase();
+  return Object.entries(states).flatMap(([entity, state]) => {
+    const attrs = state.attributes ?? {};
+    const name = attrs.friendly_name || entity;
+    const domain = entity.split(".")[0];
+    const weather = domain === "weather"
+      && !["unavailable", "unknown"].includes(state.state)
+      && Number.isFinite(attrs.temperature)
+      && ["°C", "°F", "K"].includes(attrs.temperature_unit);
+    if (domain !== "sensor" && !weather) return [];
+    const attribute = weather ? "temperature" : undefined;
+    const label = `${name} (${entity}${weather ? " · temperature" : ""})`;
+    return label.toLowerCase().includes(needle) ? [{entity, attribute, label}] : [];
+  }).sort((a, b) => Number(b.entity.toLowerCase() === needle)
+    - Number(a.entity.toLowerCase() === needle) || a.label.localeCompare(b.label));
+}
+
+function numericSourcePicker(states, label) {
+  const wrapper = element("div");
+  const search = element("input");
+  search.type = "search";
+  search.placeholder = "Friendly name or entity ID";
+  search.autocomplete = "off";
+  const select = element("select");
+  wrapper.append(field(`Search ${label.toLowerCase()}`, search), field(label, select));
+  let selected;
+  const render = () => {
+    const matches = numericSources(states, search.value);
+    if (selected && !matches.some(item => item.entity === selected.entity)) {
+      matches.unshift(selected);
+    }
+    const placeholder = element("option", matches.length ? "Choose a source" : "No matching sources");
+    placeholder.value = "";
+    select.replaceChildren(placeholder);
+    for (const source of matches) {
+      const option = element("option", source.label);
+      option.value = source.entity;
+      if (source.attribute) option.dataset.attribute = source.attribute;
+      select.append(option);
+    }
+    select.value = selected?.entity ?? "";
+  };
+  search.addEventListener("input", render);
+  select.addEventListener("change", () => {
+    const option = select.selectedOptions[0];
+    selected = select.value && option
+      ? {entity: select.value, attribute: option.dataset.attribute, label: option.textContent}
+      : undefined;
+    wrapper.dispatchEvent(new Event("input", {bubbles: true}));
+  });
+  render();
+  return {element: wrapper, get value() { return select.value; },
+    get attribute() { return select.selectedOptions[0]?.dataset.attribute; }};
+}
+
 function versionText(version) {
   return typeof version === "string" && version.trim() ? version : "Unavailable";
 }
@@ -407,16 +463,9 @@ class EDEMonitoringPanel extends HTMLElement {
     for (const control of [name, identifier, scope, freshness, verified]) control.required = true;
     freshness.min = "1";
     freshness.value = "300";
-    const sensorPicker = label => {
-      const picker = element("ha-entity-picker");
-      picker.hass = this.#hass;
-      picker.includeDomains = ["sensor"];
-      picker.setAttribute("show-entity-id", "");
-      picker.setAttribute("label", label);
-      return picker;
-    };
-    const primary = sensorPicker("Primary sensor");
-    const backup = sensorPicker("Backup sensor (optional)");
+    const states = this.#hass.states;
+    const primary = numericSourcePicker(states, "Primary source");
+    const backup = numericSourcePicker(states, "Backup source (optional)");
     const feedback = element("div", null, "input-preview");
     const status = element("p");
     status.setAttribute("role", "status");
@@ -433,10 +482,10 @@ class EDEMonitoringPanel extends HTMLElement {
     const preview = button("Preview new input", () => {});
     preview.type = "submit";
     form.append(element("h3", "Add numeric input"),
-      element("p", "Choose numeric Home Assistant sensors (sensor.*) that measure the same thing. Number helpers use input_number.* and do not appear. The backup is optional. Preview the published sensor and its entity ID before saving."),
+      element("p", "Search by friendly name or full entity ID. A weather entity contributes its temperature, not its forecast state. Choose sources that measure the same thing. Number helpers are not listed."),
       field("Input name", name), field("Input ID (for example outdoor_temperature)", identifier),
       field("Measurement scope", scope), field("Output unit", unit),
-      field("Fresh for seconds", freshness), primary, backup,
+      field("Fresh for seconds", freshness), primary.element, backup.element,
       field("I verified the sensors measure this input and scope", verified), preview, feedback,
       button("Cancel adding input", () => { invalidate(); form.remove(); }));
     form.addEventListener("submit", event => {
@@ -451,7 +500,9 @@ class EDEMonitoringPanel extends HTMLElement {
           const result = await this.#request("preview_add_input", {
           logical_input: identifier.value, display_name: name.value, unit: unit.value,
           measurement_scope: scope.value, freshness: Number(freshness.value),
-          entity: primary.value, ...(backup.value ? {backup: backup.value} : {}),
+          entity: primary.value, ...(primary.attribute ? {entity_attribute: primary.attribute} : {}),
+          ...(backup.value ? {backup: backup.value} : {}),
+          ...(backup.attribute ? {backup_entity_attribute: backup.attribute} : {}),
           verified: verified.checked,
         });
         if (attempt !== version || !form.isConnected) return;
