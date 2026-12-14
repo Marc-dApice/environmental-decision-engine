@@ -155,3 +155,11 @@ published output, then mapping it as a backup and reusing it in a new resolved
 output. Recorder and dashboard checks passed. No Marketplace publication,
 household sandbox deployment, or production access. Canonical HA standards
 revision `b98a2455a2c4335e93c36ec255d4f883eee20a91`.
+
+
+### Entity state and attribute picker
+
+The same Home Assistant entity can supply independently registered readings.
+The picker can select its state or a scalar attribute. A numeric value keeps
+explicit unit metadata where available; declared category options are retained.
+Compound values are not accepted. This change has no device control.

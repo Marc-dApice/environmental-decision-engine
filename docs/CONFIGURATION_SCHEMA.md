@@ -120,6 +120,9 @@ Home Assistant backup rather than expecting older code to read the new format.
 
 Inputs has no source priority or output settings. Input mappings chooses registered
 readings, creates or updates the resolved measurement, and sets primary/backup
-precedence. A registration can feed more than one mapping; a weather registration
-binds the temperature attribute and the temperature unit. Registering alone never
+precedence. A registration can feed more than one mapping; an input binds one entity state or one scalar attribute. For example, a climate
+entity’s HVAC mode and its fan_mode attribute can be registered independently and
+mapped to different outputs. The picker does not register lists or objects. A
+weather temperature registration preserves the temperature unit. When Home
+Assistant declares options for a reading, the mapping retains the enum options. Registering alone never
 publishes a sensor or changes failover. Calculated inputs remain a separate feature.
