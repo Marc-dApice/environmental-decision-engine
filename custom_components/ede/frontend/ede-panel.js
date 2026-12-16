@@ -37,7 +37,69 @@ function outputTrace(status, document, output) {
         freshness: mapping.freshness_seconds,
       };
     });
-  return {output, resolved, mappings};
+  const decisions = (status.shadow_decisions ?? []).filter(item =>
+    item.schema_version === 1 && item.output === output.logical_input
+    && item.revision === document.revision && item.mode === "shadow"
+    && item.action_sent === false && typeof item.evaluated_at === "string");
+  return {output, resolved, mappings, decisions};
+}
+
+const RULE_REASONS = {
+  matched_clause: "Matched clause",
+  unresolved_clause: "A condition could not be evaluated",
+  missing_required_inputs: "Required readings were unavailable",
+  no_matching_clause: "No clause matched",
+};
+
+function showRuleDecisions(diagram, declarations, decisions) {
+  if (!decisions.length) {
+    diagram.append(element("p", declarations.length
+      ? "No rule evaluation has been recorded for this output and configuration yet."
+      : "No shadow rule is linked to this output."));
+    return;
+  }
+  const section = element("section", null, "trace-rule-evidence");
+  section.append(element("h3", "Last shadow evaluations"),
+    element("p", "Recommendations only. These evaluations neither set the output nor send device commands."));
+  for (const decision of decisions) {
+    const card = element("details", null, "trace-node");
+    card.open = decisions.length === 1;
+    card.append(element("summary", decision.id + ": " + decision.outcome),
+      element("p", (RULE_REASONS[decision.reason] ?? decision.reason)
+        + (decision.clause ? " (" + decision.clause + ")" : "")),
+      element("p", "Evaluated at: " + decision.evaluated_at),
+      element("p", "Configuration: " + decision.revision));
+    const inputs = new Map((decision.evidence ?? []).map(item => [item.input_id, item]));
+    for (const clause of decision.clauses_evaluated ?? []) {
+      const list = element("ul");
+      for (const check of clause.checks) {
+        const input = inputs.get(check.input_id);
+        const actual = input?.value == null ? "unavailable" : String(input.value);
+        list.append(element("li", check.input_id + ": " + actual + " " + check.operator
+          + " " + String(check.expected) + " — " + check.result));
+      }
+      card.append(element("strong", "Clause: " + clause.id), list);
+    }
+    if (decision.required_checked?.length) {
+      card.append(element("p", "Required readings checked: " + decision.required_checked.join(", ")));
+    }
+    const evidence = element("ul");
+    for (const input of inputs.values()) {
+      const reading = element("li", input.input_id + ": "
+        + (input.value == null ? "Unavailable" : String(input.value) + (input.unit ? " " + input.unit : "")));
+      reading.append(element("p", "Source: " + (input.source_entity ?? "None selected")
+        + (input.source ? " (" + input.source + ")" : "")),
+      element("p", "Mapping: " + (input.mapping_id ?? "None selected")),
+      element("p", "Observation time: " + (input.observed_at ?? "Not recorded")),
+      element("p", "Received at: " + (input.received_at ?? "Not recorded")),
+      element("p", "Quality: " + input.quality + " · " + input.selection_reason));
+      if (input.observation_id) reading.append(element("p", "Observation ID: " + input.observation_id));
+      evidence.append(reading);
+    }
+    card.append(element("strong", "Readings used at evaluation"), evidence);
+    section.append(card);
+  }
+  diagram.append(section);
 }
 
 const METADATA_ATTRIBUTES = new Set([
@@ -545,13 +607,14 @@ class EDEMonitoringPanel extends HTMLElement {
         diagram.append(element("p", "Waiting for matching configuration and monitoring data. Refresh if needed."));
         return;
       }
-      const {output: active, resolved, mappings} = model;
+      const {output: active, resolved, mappings, decisions} = model;
       const state = active.state?.available ? (active.state.value ?? "Unknown") : "Unavailable";
       const outputNode = element("div", null, "trace-node");
       outputNode.append(element("strong", "Output: " + active.name), element("p", "Value: " + state));
-      const ruleNote = element("p",
-        "Rule decisions and calculated-input lineage are not recorded by this build. The highlighted path shows source selection only, not a rule decision or device action.");
-      diagram.append(outputNode, ruleNote);
+      diagram.append(outputNode);
+      const declarations = (this.#traceDocument.rules ?? []).filter(item => item.output === active.logical_input);
+      showRuleDecisions(diagram, declarations, decisions);
+      diagram.append(element("h3", "Current source selection"));
       if (!mappings.length) {
         diagram.append(element("p", "No input mappings are configured for this output."));
         return;

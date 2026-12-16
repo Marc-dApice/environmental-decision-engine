@@ -325,6 +325,21 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
                 return response["result"]
 
             payload = document()
+            payload["rules"] = [
+                {
+                    "id": "review_canopy",
+                    "mode": "shadow",
+                    "output": "custom.canopy",
+                    "required_inputs": ["custom.canopy"],
+                    "clauses": [
+                        {
+                            "id": "warm",
+                            "outcome": "recommend",
+                            "when": [{"input": "custom.canopy", "op": "gt", "value": 19}],
+                        }
+                    ],
+                }
+            ]
             payload["source_mappings"][0]["registry_id"] = registered_source.id
             if browser:
                 loaded = __import__(
@@ -359,6 +374,16 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
             hass.states.async_set("sensor.synthetic_presence", "off")
             hass.states.async_set("sensor.synthetic_label", "sample")
             await wait_for(lambda: active() == "source.primary", "primary selection")
+            trace_decision = (await call("status"))["shadow_decisions"][0]
+            assert trace_decision["outcome"] == "recommend"
+            assert trace_decision["revision"] == preview["revision"]
+            assert trace_decision["output"] == "custom.canopy"
+            assert trace_decision["clauses_evaluated"][0]["checks"][0]["result"] == "passed"
+            assert trace_decision["evidence"][0]["value"] == 20
+            assert trace_decision["evidence"][0]["mapping_id"] == "source.primary"
+            assert trace_decision["evidence"][0]["observation_id"]
+            assert trace_decision["action_sent"] is False
+            print("Verified runtime shadow rule and exact source evidence", flush=True)
             await wait_for(
                 lambda: hass.states.is_state("sensor.ede_sm_custom_dlabel", "sample"),
                 "text publication",
@@ -458,11 +483,21 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
                 lambda: active() in ("source.backup", "source.primary"), "source registry rename"
             )
             assert (await call("status"))["sources"][0]["entity"] == renamed.entity_id
+            await wait_for(lambda: active() == "source.primary", "renamed primary evidence")
+            renamed_decision = (await call("status"))["shadow_decisions"][0]
+            assert renamed_decision["evidence"][0]["source_entity"] == renamed.entity_id
             hass.states.async_set(renamed.entity_id, "unavailable")
             hass.states.async_set(BACKUP, "unavailable")
             await wait_for(
                 lambda: hass.states.is_state(OUTPUT, "unavailable"), "loss of every eligible source"
             )
+            lost = (await call("status"))["shadow_decisions"][0]
+            assert lost["outcome"] == "withhold"
+            assert lost["reason"] == "unresolved_clause"
+            assert lost["evidence"][0]["value"] is None
+            assert lost["evidence"][0]["observation_id"] is None
+            assert lost["action_sent"] is False
+            print("Verified shadow evaluation withholds when every source is lost", flush=True)
             await verify_recorder(hass, started)
     return entry.entry_id, entry.runtime_data.path
 
@@ -823,11 +858,12 @@ async def render(
         await page.get_by_role("button", name="Decision trace", exact=True).click()
         await page.get_by_role("combobox", name="Output").select_option("custom.canopy")
         trace = page.locator(".trace-diagram")
+        await trace.get_by_text("review_canopy:", exact=False).wait_for(timeout=12000)
+        await trace.get_by_text("Readings used at evaluation", exact=True).wait_for(timeout=12000)
+        await trace.get_by_text("Observation ID:", exact=False).wait_for(timeout=12000)
         await trace.get_by_text(f"{PRIMARY} · State", exact=True).wait_for(timeout=12000)
         await trace.get_by_text(f"{BACKUP} · State", exact=True).wait_for(timeout=12000)
-        await trace.get_by_text(
-            "Rule decisions and calculated-input lineage", exact=False
-        ).wait_for()
+        await trace.get_by_text("Current source selection", exact=True).wait_for()
         branch = trace.locator(".trace-branches li").first
         grid_columns = (
             "node => getComputedStyle(node).gridTemplateColumns.trim().split(/\\s+/).length"

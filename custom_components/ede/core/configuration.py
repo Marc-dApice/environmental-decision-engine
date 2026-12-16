@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from enum import StrEnum
 from math import isfinite
+from typing import cast
 
 from .assurance_settings import AssuranceSettings
 from .contracts import (
@@ -19,6 +20,7 @@ from .contracts import (
     MissingDataPolicy,
     NumericBounds,
     PublicationOptions,
+    ScalarValue,
     SourceMapping,
     SourceSelectionPolicy,
 )
@@ -28,6 +30,7 @@ from .identifiers import validate_domain, validate_entity_id
 from .json_value import FrozenJsonArray, FrozenJsonObject, freeze_json, thaw_json
 from .normalization import compatible_units
 from .registered_inputs import BINDING_FIELDS, expand_registered_inputs
+from .rules import Clause, Comparison, Condition, Outcome, ShadowRule, scalar_matches
 from .version import CONFIGURATION_SCHEMA_VERSION
 
 
@@ -49,7 +52,7 @@ class EDEConfiguration:
     domains: tuple[DomainConfiguration, ...]
     logical_inputs: tuple[LogicalInputContract, ...]
     source_mappings: tuple[SourceMapping, ...]
-    rules: tuple[FrozenJsonObject, ...] = ()
+    rules: tuple[ShadowRule, ...] = ()
     assurance: AssuranceSettings = field(default_factory=AssuranceSettings)
     registered_inputs: FrozenJsonArray | None = field(default=None, compare=False)
     registered_references: tuple[str, ...] = field(default=(), compare=False)
@@ -89,7 +92,7 @@ class EDEConfiguration:
             ],
             "logical_inputs": [_logical_input_to_dict(item) for item in self.logical_inputs],
             "source_mappings": [_source_mapping_to_dict(item) for item in self.source_mappings],
-            "rules": [thaw_json(rule) for rule in self.rules],
+            "rules": [rule.to_dict() for rule in self.rules],
             "assurance": {
                 "retention_days": self.assurance.retention_days,
                 "max_records": self.assurance.max_records,
@@ -648,6 +651,100 @@ def _assurance(value: object) -> AssuranceSettings:
     )
 
 
+def _parse_rules(
+    raw: list[object], inputs: tuple[LogicalInputContract, ...]
+) -> tuple[ShadowRule, ...]:
+    """Load only finite comparisons against known, typed logical inputs."""
+    if len(raw) > 16:
+        raise ConfigurationError("$.rules", "at most 16 shadow rules are supported")
+    by_id = {item.identifier: item for item in inputs}
+
+    def slug(value: object, path: str) -> str:
+        try:
+            return validate_domain(_string(value, path))
+        except ContractError as err:
+            raise ConfigurationError(path, str(err)) from err
+
+    def known(value: object, path: str) -> str:
+        identifier = _string(value, path)
+        if identifier not in by_id:
+            raise ConfigurationError(path, "unknown logical input")
+        return identifier
+
+    def array(value: object, path: str, maximum: int) -> list[object]:
+        items = _list(value, path)
+        if not 1 <= len(items) <= maximum:
+            raise ConfigurationError(path, f"must contain between 1 and {maximum} items")
+        return items
+
+    def parse_condition(value: object, path: str) -> Condition:
+        check = _object(value, path)
+        _strict_keys(check, {"input", "op", "value"}, path)
+        key = known(_required(check, "input", path), f"{path}.input")
+        raw_value = _required(check, "value", path)
+        kind = by_id[key].data_type
+        if not scalar_matches(raw_value, kind):
+            raise ConfigurationError(f"{path}.value", f"must be a finite {kind.value} value")
+        try:
+            operator = Comparison(_string(_required(check, "op", path), f"{path}.op"))
+        except (ValueError, TypeError) as err:
+            raise ConfigurationError(f"{path}.op", "unsupported comparison") from err
+        if operator not in (Comparison.EQ, Comparison.NE) and kind != DataType.NUMBER:
+            raise ConfigurationError(f"{path}.op", "ordered comparison requires numeric input")
+        if kind == DataType.CATEGORICAL and raw_value not in by_id[key].allowed_values:
+            raise ConfigurationError(f"{path}.value", "unknown categorical value")
+        return Condition(key, operator, cast(ScalarValue, raw_value), kind)
+
+    rules: list[ShadowRule] = []
+    for index, raw_rule in enumerate(raw):
+        path = f"$.rules[{index}]"
+        rule = _object(raw_rule, path)
+        _strict_keys(rule, {"id", "mode", "output", "required_inputs", "clauses"}, path)
+        identifier = slug(_required(rule, "id", path), f"{path}.id")
+        if _required(rule, "mode", path) != "shadow":
+            raise ConfigurationError(f"{path}.mode", "only explicit shadow mode is supported")
+        output = known(_required(rule, "output", path), f"{path}.output")
+        if not by_id[output].publication.enabled:
+            raise ConfigurationError(f"{path}.output", "output must be published")
+        required = tuple(
+            known(key, f"{path}.required_inputs[{ri}]")
+            for ri, key in enumerate(
+                array(_required(rule, "required_inputs", path), f"{path}.required_inputs", 16)
+            )
+        )
+        if _duplicates(list(required)):
+            raise ConfigurationError(f"{path}.required_inputs", "duplicate required input")
+        clauses: list[Clause] = []
+        for ci, raw_clause in enumerate(
+            array(_required(rule, "clauses", path), f"{path}.clauses", 16)
+        ):
+            cp = f"{path}.clauses[{ci}]"
+            clause = _object(raw_clause, cp)
+            _strict_keys(clause, {"id", "outcome", "when"}, cp)
+            try:
+                outcome = Outcome(_string(_required(clause, "outcome", cp), f"{cp}.outcome"))
+            except (ValueError, TypeError) as err:
+                raise ConfigurationError(f"{cp}.outcome", "unsupported shadow outcome") from err
+            clauses.append(
+                Clause(
+                    slug(_required(clause, "id", cp), f"{cp}.id"),
+                    outcome,
+                    tuple(
+                        parse_condition(check, f"{cp}.when[{wi}]")
+                        for wi, check in enumerate(
+                            array(_required(clause, "when", cp), f"{cp}.when", 8)
+                        )
+                    ),
+                )
+            )
+        if _duplicates([clause.identifier for clause in clauses]):
+            raise ConfigurationError(f"{path}.clauses", "duplicate clause identifier")
+        rules.append(ShadowRule(identifier, output, tuple(sorted(required)), tuple(clauses)))
+    if _duplicates([rule.identifier for rule in rules]):
+        raise ConfigurationError("$.rules", "duplicate rule identifier")
+    return tuple(rules)
+
+
 def load_configuration(
     value: object, *, previous: EDEConfiguration | None = None
 ) -> EDEConfiguration:
@@ -682,11 +779,11 @@ def load_configuration(
             "$.schema_version",
             f"unsupported version {schema_version}; expected {CONFIGURATION_SCHEMA_VERSION}",
         )
-    rules = _list(root.get("rules", []), "$.rules")
-    if rules:
-        raise ConfigurationError(
-            "$.rules", "rule activation is deferred until the Milestone D typed rule contract"
-        )
+    logical_inputs = tuple(
+        _parse_logical_input(item, f"$.logical_inputs[{index}]")
+        for index, item in enumerate(_list(root.get("logical_inputs", []), "$.logical_inputs"))
+    )
+    rules = _parse_rules(_list(root.get("rules", []), "$.rules"), logical_inputs)
     configuration = EDEConfiguration(
         schema_version=schema_version,
         revision=_string(_required(root, "revision", "$"), "$.revision"),
@@ -694,10 +791,8 @@ def load_configuration(
             _parse_domain(item, f"$.domains[{index}]")
             for index, item in enumerate(_list(root.get("domains", []), "$.domains"))
         ),
-        logical_inputs=tuple(
-            _parse_logical_input(item, f"$.logical_inputs[{index}]")
-            for index, item in enumerate(_list(root.get("logical_inputs", []), "$.logical_inputs"))
-        ),
+        logical_inputs=logical_inputs,
+        rules=rules,
         source_mappings=tuple(
             _parse_source_mapping(item, f"$.source_mappings[{index}]")
             for index, item in enumerate(

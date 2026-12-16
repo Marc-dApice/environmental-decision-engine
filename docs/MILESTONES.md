@@ -102,7 +102,7 @@ specified source, duration and restoration procedure.
 
 ## Milestone D — Rule Manager and decision engine
 
-Status: **not started**
+Status: **initial typed shadow slice locally verified; remaining acceptance not started**
 
 Planned acceptance: safe typed rules, constraints, priorities, arbitration, overrides, energy
 domain, expected incremental demand, attribution protection, immutable explanations, expiry,

@@ -40,6 +40,7 @@ from .reliability import (
     ReliabilitySummary,
     scope_key,
 )
+from .rules import ShadowDecision, evaluate_resolved
 from .source_manager import EligibilityReason, ResolvedInput, SelectionReason, SourceManager
 
 
@@ -470,6 +471,15 @@ class Assurance:
 
     def result(self, logical_id: str, profile: str = "publication") -> ResolvedInput:
         return self.sources.resolve(logical_id, self._clock, profile)
+
+    def shadow_decisions(self, at: datetime) -> tuple[ShadowDecision, ...]:
+        """Evaluate loaded rules on retained observations without publishing or acting."""
+        return evaluate_resolved(
+            self.configuration.rules,
+            lambda key: self.sources.resolve(key, at, "publication"),
+            at,
+            self.configuration.revision,
+        )
 
     def _sample(self, at: datetime) -> None:
         snapshots = self.sources.snapshots(at)

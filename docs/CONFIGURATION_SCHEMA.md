@@ -80,7 +80,8 @@ source and logical input limits. See [public contracts](PUBLIC_CONTRACTS.md) for
 
 ## Current limits
 
-- Rules must be empty until Milestone D defines the safe declarative condition grammar.
+- Pre-rule releases, including alpha.6, require an empty rule list. For next-release
+  shadow rules, see the optional rule contract below.
 - Actual entity existence, native metadata and subscriptions require isolated Home Assistant.
 - Registry signature storage, atomic revision activation and rollback belong to Milestone E.
 
@@ -126,3 +127,25 @@ mapped to different outputs. The picker does not register lists or objects. A
 weather temperature registration preserves the temperature unit. When Home
 Assistant declares options for a reading, the mapping retains the enum options. Registering alone never
 publishes a sensor or changes failover. Calculated inputs remain a separate feature.
+
+### Optional shadow rules and Decision Trace
+
+Omit rules or use an empty list to preserve observation-only mappings. An optional
+shadow rule identifies a published logical output with its `output` key. The rule
+is linked for inspection only: it does not write the publication or invoke a
+Home Assistant action. A rule uses at most 16 ordered clauses, each with 1–8
+typed scalar comparisons (`eq`, `ne`, `lt`, `le`, `gt`, `ge`; ordering is
+numeric only). Outcomes are `recommend`, `decline`, and `withhold`. Stale,
+conflicting, or unavailable readings cannot produce a recommendation.
+An unresolved higher-priority clause blocks lower-priority matches unless
+another condition already rules that clause out.
+
+The admin Trace tab distinguishes the latest shadow evaluation from current
+mapping selection. Each completed monitoring cycle captures the rule, configuration
+revision, evaluation timestamp, evaluated clauses and checks, and readings actually
+consulted. Observation IDs fingerprint individual source snapshots. Downstream
+clauses that were not examined are not presented as evaluated. Evidence is kept in
+memory for the latest evaluation per rule and refreshed from new evaluations after
+reload or restart; this is not a persistent decision log or an atomic provider snapshot.
+Keep a pre-upgrade configuration if enabling rules: alpha.6 cannot load a nonempty
+rule list on rollback.

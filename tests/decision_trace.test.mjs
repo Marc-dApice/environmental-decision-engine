@@ -111,3 +111,16 @@ test("panel mounts a trace and switching outputs only changes the read-only grap
   assert.doesNotMatch(graph.textContent, /Selected source|fan_mode/);
   assert.deepEqual(calls, ["status", "export"]);
 });
+
+test("rule evidence is scoped to the selected output and matching revision", () => {
+  const decision = {id: "current", schema_version: 1, mode: "shadow", action_sent: false,
+    revision: "test", output: output.logical_input, evaluated_at: "2026-01-01T00:00:00Z"};
+  const model = panel.outputTrace({...status, shadow_decisions: [
+    decision, {...decision, revision: "previous", id: "old"},
+    {...decision, output: "synthetic.mode", id: "other"},
+    {...decision, action_sent: true, id: "not_shadow"},
+    {...decision, schema_version: 2, id: "unrecognised"},
+  ]}, document, output);
+  assert.equal(model.decisions.length, 1);
+  assert.equal(model.decisions[0].id, "current");
+});

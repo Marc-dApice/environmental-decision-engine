@@ -48,6 +48,7 @@ from .core.incidents import INCIDENT_EVENT, NotificationEvent, Severity
 from .core.normalization import ReportIssue, SourceReport, normalize_report
 from .core.observation import ObservationStatus
 from .core.reliability import Evidence, Period
+from .core.rules import ShadowDecision
 from .publication import (
     PublicationDescriptor,
     PublicationSignature,
@@ -192,6 +193,7 @@ def state_report(
             unit,
             received,
             observed_at=observed,
+            reported_entity_id=state.entity_id,
             boundary_issue=ReportIssue.MISSING_ATTRIBUTES if missing else None,
         ),
         Evidence.PROVIDER if observed is not None else Evidence.ENTITY_REPORT,
@@ -235,6 +237,7 @@ class Runtime:
         self._task: asyncio.Task[None] | None = None
         self._closed = False
         self._monitor: Assurance | None = None
+        self._decisions: tuple[ShadowDecision, ...] = ()
         self._trial: Trial | None = None
         self._recent: dict[str, tuple[SourceReport, Evidence]] = {}
         self._report_times: dict[str, datetime] = {}
@@ -387,6 +390,7 @@ class Runtime:
         }
         deadlines = [monitor.sources.next_expiry(), self._trial.until if self._trial else None]
         expiry = min((instant for instant in deadlines if instant is not None), default=None)
+        self._decisions = monitor.shadow_decisions(self._clock)
         return states, expiry, monitor.incidents.pending(limit=128)
 
     async def _cycle(self) -> None:
@@ -591,6 +595,7 @@ class Runtime:
         return {
             "revision": self.document.revision,
             "through": at.isoformat(),
+            "shadow_decisions": [result.to_dict() for result in self._decisions],
             "sources": sources,
             "inputs": [
                 {

@@ -38,9 +38,46 @@
       }
     },
     "rules": {
-      "description": "Reserved for the typed Milestone D rule contract. The array must be empty.",
+      "description": "Bounded shadow recommendation rules. No execution is supported.",
       "type": "array",
-      "maxItems": 0
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "mode", "output", "required_inputs", "clauses"],
+        "properties": {
+          "id": {"$ref": "#/$defs/slug"},
+          "mode": {"const": "shadow"},
+          "output": {"type": "string", "minLength": 1},
+          "required_inputs": {
+            "type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true,
+            "items": {"type": "string"}
+          },
+          "clauses": {
+            "type": "array", "minItems": 1, "maxItems": 16,
+            "items": {
+              "type": "object", "additionalProperties": false,
+              "required": ["id", "outcome", "when"],
+              "properties": {
+                "id": {"$ref": "#/$defs/slug"},
+                "outcome": {"enum": ["recommend", "decline", "withhold"]},
+                "when": {
+                  "type": "array", "minItems": 1, "maxItems": 8,
+                  "items": {
+                    "type": "object", "additionalProperties": false,
+                    "required": ["input", "op", "value"],
+                    "properties": {
+                      "input": {"type": "string"},
+                      "op": {"enum": ["eq", "ne", "lt", "le", "gt", "ge"]},
+                      "value": {"type": ["number", "boolean", "string"]}
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "if": { "required": ["registered_inputs"] },

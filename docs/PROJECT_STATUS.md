@@ -6,8 +6,8 @@ Last updated 2026-12-06 (Australia/Sydney).
 
 The separate, read-only tab traces published source-manager outputs back to mappings and
 registered Home Assistant state/attribute readings. Source selection and freshness come from
-monitoring evidence; missing evidence and mismatched revisions are never highlighted. Typed rule
-decisions and calculated-input lineage still need their own versioned evidence contracts.
+monitoring evidence; missing evidence and mismatched revisions are never highlighted.
+Calculated-input lineage remains a separate follow-up.
 No deployment, Marketplace publication, or change to zone mapping or uptime UI is included.
 Verified with Node and a network-isolated Chromium fixture at 1260 px and 390 px; simulated
 WebSocket snapshots exercise the actual panel in that fixture. A separate run of
@@ -19,17 +19,17 @@ failover/recovery, Recorder provenance, and restart. These are synthetic observa
 Core, not a live sandbox or production deployment. Windows logged socket-reset warnings on
 browser teardown; the harness exited zero.
 
-### Future rule evidence
+### Runtime rule evidence (next-release development)
 
-The typed shadow evaluator can identify a rule and clause, record its recommendation and reason,
-and report unavailable required readings. It does not identify a published output or retain the
-individual source observations consulted for a specific evaluation. Add an explicit output-to-rule
-link and immutable, revisioned evaluation snapshots (timestamp, rule and clause IDs, outcome/reason,
-per-condition result, and input/mapping/source IDs with observation timestamps). Keep rule
-recommendations separate from actuation. Show configured dependencies without implying those edges
-ran; highlight the last path only from a snapshot matching the selected output and its revision.
-Calculated inputs will need a separate provenance contract, with dependency identities and exact
-observation versions; the trace must not reconstruct past decisions from current inputs.
+An optional typed shadow rule links to a published logical output. The monitoring
+cycle evaluates bounded scalar clauses and freezes the exact observations consulted
+along with their IDs, timestamps, configuration revision, rule, outcome, and evaluated
+condition results. The admin-only tab separates the shadow result from current source
+selection. It does not re-evaluate on read, dispatch actions, or change published source
+values. The last evaluation per rule lives in memory; it is not a decision journal.
+No household configuration or provider calls are involved. Canonical standards:
+b98a2455a2c4335e93c36ec255d4f883eee20a91 (capabilities, integration, entity,
+frontend and testing references). Target for isolated acceptance: Core 2026.12.0.
 
 ## EDE dashboard version tracking (unreleased)
 

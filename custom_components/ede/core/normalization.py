@@ -59,6 +59,7 @@ class SourceReport:
     confidence: float = 1.0
     cached: bool = False
     boundary_issue: ReportIssue | None = None
+    reported_entity_id: str | None = None
 
     def __post_init__(self) -> None:
         require_aware(self.received_at, "received_at")
@@ -169,7 +170,7 @@ def normalize_report(
         logical_input_id=contract.identifier,
         physical_source_id=mapping.physical_source_id,
         source_integration=mapping.integration_domain,
-        source_entity_id=mapping.entity_id,
+        source_entity_id=report.reported_entity_id or mapping.entity_id,
         raw_value=report.value if isinstance(report.value, bool | int | float | str) else None,
         normalized_value=value,
         unit=contract.unit,
