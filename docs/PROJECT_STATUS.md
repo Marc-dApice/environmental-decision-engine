@@ -29,7 +29,19 @@ selection. It does not re-evaluate on read, dispatch actions, or change publishe
 values. The last evaluation per rule lives in memory; it is not a decision journal.
 No household configuration or provider calls are involved. Canonical standards:
 b98a2455a2c4335e93c36ec255d4f883eee20a91 (capabilities, integration, entity,
-frontend and testing references). Target for isolated acceptance: Core 2026.12.0.
+frontend and testing references).
+
+Verified 16 December 2026 (Sydney) using the integration ZIP built from
+ee2a25e48bef8020e8fa6142b1f8d7764ba8f6fc (SHA-256
+dd3b9ec319046277a2ae2d02b348d8b4da741af55f7ad397cf393af9eded3c33).
+The loopback-only `scripts/accept_ha.py --browser` run passed with Core 2026.12.0,
+frontend 20261125.4 and Playwright 1.65.3. It checked real rule evaluation,
+evidence rendering at 390 px and 1260 px, renamed-source recovery, withholding when
+every source was lost, and the existing mapping, Recorder and restart checks.
+Ruff format/lint, mypy, the portable boundary checker, 213 Pytest tests (94.36%
+branch-aware coverage), and 4 Node tests passed. No Marketplace, live sandbox or
+production deployment. Chromium teardown produced intermittent Windows socket-reset
+warnings; the harness exited zero.
 
 ## EDE dashboard version tracking (unreleased)
 
