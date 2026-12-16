@@ -140,6 +140,22 @@ conflicting, or unavailable readings cannot produce a recommendation.
 An unresolved higher-priority clause blocks lower-priority matches unless
 another condition already rules that clause out.
 
+For example, the following object may be added to a synthetic configuration's
+rules array for a published numeric `custom.canopy` input. Use the existing
+configuration preview and activation workflow; the Trace tab remains read-only.
+
+    {
+      "id": "review_canopy",
+      "mode": "shadow",
+      "output": "custom.canopy",
+      "required_inputs": ["custom.canopy"],
+      "clauses": [{
+        "id": "warm",
+        "when": [{"input": "custom.canopy", "op": "gt", "value": 19}],
+        "outcome": "recommend"
+      }]
+    }
+
 The admin Trace tab distinguishes the latest shadow evaluation from current
 mapping selection. Each completed monitoring cycle captures the rule, configuration
 revision, evaluation timestamp, evaluated clauses and checks, and readings actually

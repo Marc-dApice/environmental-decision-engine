@@ -483,7 +483,11 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
                 lambda: active() in ("source.backup", "source.primary"), "source registry rename"
             )
             assert (await call("status"))["sources"][0]["entity"] == renamed.entity_id
+            # Recovery requires two distinct reports, even if the value has not changed.
+            await asyncio.sleep(0.2)
+            source(renamed.entity_id, "20")
             await wait_for(lambda: active() == "source.primary", "renamed primary evidence")
+            await entry.runtime_data._cycle()
             renamed_decision = (await call("status"))["shadow_decisions"][0]
             assert renamed_decision["evidence"][0]["source_entity"] == renamed.entity_id
             hass.states.async_set(renamed.entity_id, "unavailable")
