@@ -49,6 +49,9 @@ jobs:
       - name: Test portable contracts
         run: python -m pytest
 
+      - name: Test EDE trace panel
+        run: node --test tests/decision_trace.test.mjs
+
       - name: Enforce portable core boundary
         run: python scripts/check_core_boundary.py
 

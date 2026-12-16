@@ -2,6 +2,14 @@
 
 Last updated 2026-12-06 (Australia/Sydney).
 
+## Decision trace tab (next release; not in alpha.6)
+
+The separate, read-only tab traces published source-manager outputs back to mappings and
+registered Home Assistant state/attribute readings. Source selection and freshness come from
+monitoring evidence; missing evidence and mismatched revisions are never highlighted. Typed rule
+decisions and calculated-input lineage still need their own versioned evidence contracts.
+No deployment, Marketplace publication, or change to zone mapping or uptime UI is included.
+
 ## EDE dashboard version tracking (unreleased)
 
 The panel header shows the installed package version from the manifest Home Assistant loaded,

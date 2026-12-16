@@ -11,6 +11,14 @@ Status terms: **not started**, **in progress**, **locally verified**, **isolated
 | Independent component tracking | Unit tests cover independent bumps and missing package metadata. |
 | Release | Unreleased; does not change Marketplace metadata or the existing alpha.4 package. |
 
+## EDE decision trace
+
+| Acceptance item | Evidence / remaining boundary |
+| --- | --- |
+| Output, mapping and registered input graph | Node fixtures cover selection, attributes, failover and missing evidence; isolated Home Assistant and desktop/mobile visual acceptance pending. |
+| Actual rule and calculated-input lineage | Requires the typed rule snapshot and calculated-input lineage contracts. |
+| Release | Independent next-release work; not part of alpha.6. |
+
 ## Milestone A — Foundation
 
 Status: **locally verified; owner acceptance pending**

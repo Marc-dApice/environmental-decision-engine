@@ -1,5 +1,5 @@
 const TABS = [
-  "Overview", "Inputs", "Input mappings", "Source health", "Resolved entities", "Reliability history",
+  "Overview", "Inputs", "Input mappings", "Decision trace", "Source health", "Resolved entities", "Reliability history",
   "Active fallback sources", "Incidents", "Diagnostics", "Settings", "Fault simulation",
 ];
 
@@ -8,6 +8,36 @@ function element(tag, text, className) {
   if (text !== undefined && text !== null) node.textContent = String(text);
   if (className) node.className = className;
   return node;
+}
+
+// Build a read-only source provenance graph from the same configuration revision.
+function outputTrace(status, document, output) {
+  if (!output || !document || document.revision !== status.revision) return null;
+  const resolved = (status.inputs ?? []).find(item => item.logical_input === output.logical_input);
+  const readings = new Map((document.registered_inputs ?? []).map(item => [item.identifier, item]));
+  const health = new Map((status.sources ?? []).map(item => [item.mapping, item]));
+  const mappings = (document.source_mappings ?? [])
+    .filter(item => item.logical_input_id === output.logical_input)
+    .sort((a, b) => a.priority - b.priority || a.identifier.localeCompare(b.identifier))
+    .map((mapping, index) => {
+      const reading = readings.get(mapping.registered_input_id);
+      const evidence = health.get(mapping.identifier);
+      return {
+        id: mapping.identifier,
+        role: index === 0 ? "Primary" : "Backup " + index,
+        selected: Boolean(resolved?.selected && resolved.selected === mapping.physical_source_id),
+        reading: reading && {
+          id: reading.identifier,
+          name: reading.display_name,
+          entity: evidence?.entity ?? reading.entity_id,
+          attribute: reading.entity_attribute,
+        },
+        health: evidence?.health,
+        observed: evidence?.last_observation,
+        freshness: mapping.freshness_seconds,
+      };
+    });
+  return {output, resolved, mappings};
 }
 
 const METADATA_ATTRIBUTES = new Set([
@@ -167,6 +197,17 @@ const STYLE = `
   .versions dl div { display: flex; flex-wrap: wrap; gap: .2rem .35rem; }
   .versions dd { margin: 0; overflow-wrap: anywhere; }
   p[role=status] { min-height: 1.3em; margin: 0; color: var(--secondary-text-color); }
+  .trace-diagram { margin-block: 1rem; overflow-wrap: anywhere; }
+  .trace-branches { list-style: none; margin: 0; padding-inline-start: 0; }
+  .trace-branches li { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 2fr);
+    align-items: center; gap: .75rem; margin-block: .75rem; }
+  .trace-node { border: 1px solid var(--divider-color); border-radius: .55rem; padding: .75rem; }
+  .trace-node p { margin: .3rem 0 0; }
+  .trace-selected .trace-node { border: 2px solid var(--primary-color); }
+  @media (max-width: 570px) {
+    .trace-branches li { grid-template-columns: minmax(0, 1fr); gap: .3rem; }
+    .trace-arrow { justify-self: center; transform: rotate(90deg); }
+  }
   .table { overflow: auto; }
   table { width: 100%; border-collapse: collapse; }
   td, th { text-align: start; padding: .65rem; border-bottom: 1px solid var(--divider-color); }
@@ -193,6 +234,8 @@ class EDEMonitoringPanel extends HTMLElement {
   #status = {};
   #inputsDocument;
   #draft;
+  #traceDocument;
+  #traceOutput;
   #candidate;
   #selectedInput;
   #message;
@@ -246,8 +289,11 @@ class EDEMonitoringPanel extends HTMLElement {
       this.#entry = next;
       const previousTab = sessionStorage.getItem(`ede-tab:${next}`);
       if (TABS.includes(previousTab)) this.#tab = previousTab;
+      this.#status = {};
       this.#inputsDocument = undefined;
       this.#draft = undefined;
+      this.#traceDocument = undefined;
+      this.#traceOutput = undefined;
       this.#candidate = undefined;
       this.#selectedInput = undefined;
       if (this.#hass) void this.#refresh();
@@ -270,19 +316,33 @@ class EDEMonitoringPanel extends HTMLElement {
   async #refresh() {
     if (this.#loading) return;
     this.#loading = true;
+    const entry = this.#entry;
+    let viewedTab;
     await this.#run(async () => {
-      this.#status = await this.#request("status");
+      const status = await this.#request("status");
+      if (entry !== this.#entry) return;
+      this.#status = status;
+      viewedTab = this.#tab;
       if (this.#tab === "Inputs") {
         const {document} = await this.#request("export");
+        if (entry !== this.#entry) return;
         this.#inputsDocument = document;
+      } else if (this.#tab === "Decision trace") {
+        const {document} = await this.#request("export");
+        if (entry !== this.#entry) return;
+        this.#traceDocument = document;
       } else if (["Settings", "Input mappings"].includes(this.#tab) && !this.#draft) {
         const {document} = await this.#request("export");
+        if (entry !== this.#entry) return;
         this.#draft = document;
         this.#selectedInput = document.logical_inputs[0]?.identifier;
       }
       this.#render();
     });
     this.#loading = false;
+    if (entry !== this.#entry || (viewedTab && viewedTab !== this.#tab && this.#tab === "Decision trace")) {
+      void this.#refresh();
+    }
   }
 
   async #copy(value, label) {
@@ -314,7 +374,7 @@ class EDEMonitoringPanel extends HTMLElement {
         this.#tab = tab;
         if (this.#entry) sessionStorage.setItem(`ede-tab:${this.#entry}`, tab);
         this.#render();
-        if (tab === "Inputs") void this.#refresh();
+        if (["Inputs", "Decision trace"].includes(tab)) void this.#refresh();
           if (tab === "Fault simulation") void this._simulationRefresh();
         if ((tab === "Settings" || tab === "Input mappings") && !this.#draft) {
           void this.#loadDraft();
@@ -349,6 +409,9 @@ class EDEMonitoringPanel extends HTMLElement {
         break;
       case "Input mappings":
         this.#mappings();
+        break;
+      case "Decision trace":
+        this.#showTrace();
         break;
       case "Source health":
         this.#main.append(dataTable(
@@ -450,6 +513,78 @@ class EDEMonitoringPanel extends HTMLElement {
       this.#candidate = undefined;
       this.#render();
     });
+  }
+
+  #showTrace() {
+    this.#main.append(element("p",
+      "Follow a published output back to the mappings and Home Assistant readings that feed it. This view does not change configuration or control devices."));
+    const outputs = (this.#status.entities ?? []).filter(item => item.owner === "source_manager");
+    if (!outputs.length) {
+      this.#main.append(element("p", "No source-manager outputs are available to trace."));
+      return;
+    }
+    const output = outputs.find(item => item.logical_input === this.#traceOutput) ?? outputs[0];
+    const label = element("label", "Output ");
+    const select = element("select");
+    for (const item of outputs) {
+      const option = element("option", item.name + " · " + (item.entity_id ?? item.logical_input));
+      option.value = item.logical_input;
+      select.append(option);
+    }
+    select.value = output.logical_input;
+    label.append(select);
+    const diagram = element("div", null, "trace-diagram");
+    diagram.setAttribute("aria-live", "polite");
+    this.#main.append(label, diagram);
+
+    const draw = () => {
+      const model = outputTrace(this.#status, this.#traceDocument,
+        outputs.find(item => item.logical_input === select.value));
+      diagram.replaceChildren();
+      if (!model) {
+        diagram.append(element("p", "Waiting for matching configuration and monitoring data. Refresh if needed."));
+        return;
+      }
+      const {output: active, resolved, mappings} = model;
+      const state = active.state?.available ? (active.state.value ?? "Unknown") : "Unavailable";
+      const outputNode = element("div", null, "trace-node");
+      outputNode.append(element("strong", "Output: " + active.name), element("p", "Value: " + state));
+      const ruleNote = element("p",
+        "Rule decisions and calculated-input lineage are not recorded by this build. The highlighted path shows source selection only, not a rule decision or device action.");
+      diagram.append(outputNode, ruleNote);
+      if (!mappings.length) {
+        diagram.append(element("p", "No input mappings are configured for this output."));
+        return;
+      }
+      diagram.append(element("p", resolved?.selected
+        ? "Selection: " + (resolved.reason ?? "Reason unavailable")
+        : "No active source is recorded for this output."));
+      const branches = element("ul", null, "trace-branches");
+      for (const item of mappings) {
+        const branch = element("li", null, item.selected ? "trace-selected" : undefined);
+        const mappingNode = element("div", null, "trace-node");
+        mappingNode.append(element("strong", item.role + " mapping"),
+          element("p", item.selected ? "Selected source" : "Configured alternative"));
+        const arrow = element("span", "→", "trace-arrow");
+        arrow.setAttribute("aria-hidden", "true");
+        const inputNode = element("div", null, "trace-node");
+        const reading = item.reading;
+        inputNode.append(element("strong", reading?.name ?? "Registered input"),
+          element("p", reading ? reading.entity + (reading.attribute
+            ? " · Attribute: " + reading.attribute : " · State") : "Input binding unavailable"),
+          element("p", "Health: " + (item.health ?? "Unknown")),
+          element("p", "Last usable observation: " + (item.observed ?? "Not recorded")),
+          element("p", "Freshness limit: " + (item.freshness == null ? "Not configured" : item.freshness + " s")));
+        branch.append(mappingNode, arrow, inputNode);
+        branches.append(branch);
+      }
+      diagram.append(branches);
+    };
+    select.addEventListener("change", () => {
+      this.#traceOutput = select.value;
+      draw();
+    });
+    draw();
   }
 
   #inputList() {
