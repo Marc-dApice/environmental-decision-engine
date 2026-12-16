@@ -820,6 +820,23 @@ async def render(
         assert await versions.is_visible()
         print("Verified installed release and component versions in mobile panel", flush=True)
         await page.get_by_text(OUTPUT, exact=True).wait_for(timeout=12000)
+        await page.get_by_role("button", name="Decision trace", exact=True).click()
+        await page.get_by_role("combobox", name="Output").select_option("custom.canopy")
+        trace = page.locator(".trace-diagram")
+        await trace.get_by_text(f"{PRIMARY} · State", exact=True).wait_for(timeout=12000)
+        await trace.get_by_text(f"{BACKUP} · State", exact=True).wait_for(timeout=12000)
+        await trace.get_by_text(
+            "Rule decisions and calculated-input lineage", exact=False
+        ).wait_for()
+        branch = trace.locator(".trace-branches li").first
+        grid_columns = (
+            "node => getComputedStyle(node).gridTemplateColumns.trim().split(/\\s+/).length"
+        )
+        assert await branch.evaluate(grid_columns) == 1
+        await page.set_viewport_size({"width": 1260, "height": 840})
+        assert await branch.evaluate(grid_columns) == 3
+        await page.set_viewport_size({"width": 390, "height": 844})
+        print("Verified installed Decision trace graph at mobile and desktop widths", flush=True)
         await page.get_by_role("button", name="Reliability history", exact=True).click()
         await page.get_by_text("Request success", exact=True).wait_for(timeout=12000)
         print("Verified rendered mobile panel, entity ID and reliability headers", flush=True)

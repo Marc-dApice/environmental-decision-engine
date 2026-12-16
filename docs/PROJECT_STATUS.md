@@ -12,6 +12,18 @@ No deployment, Marketplace publication, or change to zone mapping or uptime UI i
 Verified with Node and a network-isolated Chromium fixture at 1260 px and 390 px; simulated
 WebSocket snapshots exercise the actual panel, not a running Home Assistant integration.
 
+### Future rule evidence
+
+The typed shadow evaluator can identify a rule and clause, record its recommendation and reason,
+and report unavailable required readings. It does not identify a published output or retain the
+individual source observations consulted for a specific evaluation. Add an explicit output-to-rule
+link and immutable, revisioned evaluation snapshots (timestamp, rule and clause IDs, outcome/reason,
+per-condition result, and input/mapping/source IDs with observation timestamps). Keep rule
+recommendations separate from actuation. Show configured dependencies without implying those edges
+ran; highlight the last path only from a snapshot matching the selected output and its revision.
+Calculated inputs will need a separate provenance contract, with dependency identities and exact
+observation versions; the trace must not reconstruct past decisions from current inputs.
+
 ## EDE dashboard version tracking (unreleased)
 
 The panel header shows the installed package version from the manifest Home Assistant loaded,
