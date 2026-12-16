@@ -9,6 +9,8 @@ registered Home Assistant state/attribute readings. Source selection and freshne
 monitoring evidence; missing evidence and mismatched revisions are never highlighted. Typed rule
 decisions and calculated-input lineage still need their own versioned evidence contracts.
 No deployment, Marketplace publication, or change to zone mapping or uptime UI is included.
+Verified with Node and a network-isolated Chromium fixture at 1260 px and 390 px; simulated
+WebSocket snapshots exercise the actual panel, not a running Home Assistant integration.
 
 ## EDE dashboard version tracking (unreleased)
 

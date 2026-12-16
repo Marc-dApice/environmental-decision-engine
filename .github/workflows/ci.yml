@@ -87,6 +87,7 @@ jobs:
         run: |
           python -m pip uninstall -y environmental-decision-engine
           python -m playwright install --with-deps chromium
+          python scripts/accept_decision_trace.py
           python scripts/accept_ha.py dist/d0/ede.zip --browser
 
       - name: Upgrade the released alpha.1 package and compile temperature statistics
