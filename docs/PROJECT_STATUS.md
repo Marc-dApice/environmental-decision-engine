@@ -10,7 +10,14 @@ monitoring evidence; missing evidence and mismatched revisions are never highlig
 decisions and calculated-input lineage still need their own versioned evidence contracts.
 No deployment, Marketplace publication, or change to zone mapping or uptime UI is included.
 Verified with Node and a network-isolated Chromium fixture at 1260 px and 390 px; simulated
-WebSocket snapshots exercise the actual panel, not a running Home Assistant integration.
+WebSocket snapshots exercise the actual panel in that fixture. A separate run of
+`scripts/accept_ha.py ede.zip --browser` passed with Home Assistant Core 2026.12.0, frontend
+20261125.4, and Playwright 1.65.3: the archive was installed into temporary loopback-only Core;
+the canopy output displayed both configured registered state readings at mobile and desktop
+widths. The broader run also passed distinct HVAC state and fan-attribute mapping, source
+failover/recovery, Recorder provenance, and restart. These are synthetic observations in real
+Core, not a live sandbox or production deployment. Windows logged socket-reset warnings on
+browser teardown; the harness exited zero.
 
 ### Future rule evidence
 

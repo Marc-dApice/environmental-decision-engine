@@ -15,7 +15,7 @@ Status terms: **not started**, **in progress**, **locally verified**, **isolated
 
 | Acceptance item | Evidence / remaining boundary |
 | --- | --- |
-| Output, mapping and registered input graph | Node fixtures cover selection and missing evidence. Mocked Chromium checks desktop and mobile rendering, output selection and failover highlighting; installed Home Assistant acceptance remains pending. |
+| Output, mapping and registered input graph | Node fixtures cover selection and missing evidence. Mocked Chromium checks desktop and mobile rendering, output selection and failover highlighting; the packaged panel also passed the installed loopback-only Home Assistant Core 2026.12.0 Chromium harness at both widths. |
 | Actual rule and calculated-input lineage | Requires the typed rule snapshot and calculated-input lineage contracts. |
 | Release | Independent next-release work; not part of alpha.6. |
 
