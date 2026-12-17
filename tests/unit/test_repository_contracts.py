@@ -30,7 +30,7 @@ def test_manifest_and_hacs_baselines_are_consistent() -> None:
     assert manifest["domain"] == "ede"
     assert manifest["version"] == EDE_VERSION == "0.1.0-alpha.8"
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert project["project"]["version"] == "0.1.0a7"
+    assert project["project"]["version"] == "0.1.0a8"
     assert manifest["requirements"] == []
     assert manifest["config_flow"] is True
     assert manifest["integration_type"] == "service"
