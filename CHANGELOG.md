@@ -3,6 +3,12 @@
 All notable changes will be documented here. Versions follow Semantic Versioning while Home
 Assistant compatibility is documented separately.
 
+## v0.1.0-alpha.8 (release candidate)
+
+- Allocate new registered input IDs as `ede_input.<name>` and show them in the preview and Inputs list.
+- Preserve existing input IDs, mappings and published Home Assistant entity IDs. Renaming an input label does not change its ID.
+- Includes the read-only Decision Trace from the alpha.7 sandbox build. No change to device control.
+
 ## v0.1.0-alpha.7 (sandbox candidate)
 
 - Add a read-only Decision Trace tab that links published outputs, mappings, and source readings.
