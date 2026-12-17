@@ -3,6 +3,12 @@
 All notable changes will be documented here. Versions follow Semantic Versioning while Home
 Assistant compatibility is documented separately.
 
+## v0.1.0-alpha.7 (sandbox candidate)
+
+- Add a read-only Decision Trace tab that links published outputs, mappings, and source readings.
+- Trace the latest executed shadow rule evaluation, its condition results, and timestamped source evidence. Shadow rules do not control devices or change published output values.
+- Preserve alpha.6 mappings and entity IDs. Keep a pre-upgrade backup; rollback after adding any shadow rules requires restoring the alpha.6 configuration.
+
 ## v0.1.0-alpha.6
 
 - Register a Home Assistant entity state or one scalar attribute as a separate EDE input. The picker searches by friendly name and entity ID.
