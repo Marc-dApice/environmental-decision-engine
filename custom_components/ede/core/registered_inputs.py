@@ -1,9 +1,11 @@
 """Compatibility adapter for explicitly registered Home Assistant inputs."""
 
+import re
 from collections.abc import Mapping
 from hashlib import sha256
 from json import dumps
 from typing import cast
+from unicodedata import normalize
 
 from .contracts import DataType
 from .errors import ConfigurationError
@@ -18,6 +20,7 @@ BINDING_FIELDS = (
     "timestamp_attribute",
 )
 _REQUIRED_FIELDS = BINDING_FIELDS[:2]
+INPUT_ID_PREFIX = "ede_input."
 
 
 def _entries(value: object, path: str) -> list[dict[str, object]]:
@@ -35,6 +38,26 @@ def _binding_id(binding: dict[str, object]) -> str:
     # Hash the canonical binding rather than the mapping ID so it can be reused.
     key = dumps([binding.get(field) for field in BINDING_FIELDS], separators=(",", ":"))
     return f"ha.input_{sha256(key.encode()).hexdigest()}"
+
+
+def allocate_input_id(label: str, binding: dict[str, object], existing: set[str]) -> str:
+    """Allocate a readable internal ID once; existing IDs are never renamed."""
+    label_text = normalize("NFKD", label.casefold().strip().removeprefix(INPUT_ID_PREFIX))
+    ascii_label = label_text.encode("ascii", "ignore").decode("ascii")
+    slug = re.sub(r"[^a-z0-9]+", "_", ascii_label).strip("_")[:64].rstrip("_")
+    digest = _binding_id(binding).removeprefix("ha.input_")
+    stem = slug or f"reading_{digest[:12]}"
+    candidates = (
+        f"{INPUT_ID_PREFIX}{stem}",
+        f"{INPUT_ID_PREFIX}{stem}_{digest[:12]}",
+        f"{INPUT_ID_PREFIX}{stem}_{digest}",
+    )
+    for candidate in candidates:
+        if candidate not in existing:
+            return candidate
+    raise ConfigurationError(
+        "$.registered_inputs", "input ID is already taken; choose another name"
+    )
 
 
 def expand_registered_inputs(document: Mapping[str, object]) -> dict[str, object]:
@@ -99,11 +122,15 @@ def expand_registered_inputs(document: Mapping[str, object]) -> dict[str, object
 
 
 def registered_binding(
-    binding: dict[str, object], *, label: str | None = None, unit: str | None = None
+    binding: dict[str, object],
+    *,
+    label: str | None = None,
+    unit: str | None = None,
+    identifier: str | None = None,
 ) -> dict[str, object]:
     """Build one raw input from its upstream binding and optional display metadata."""
     result = {
-        "identifier": _binding_id(binding),
+        "identifier": identifier or _binding_id(binding),
         **{key: value for key, value in binding.items() if value is not None},
     }
     if label:

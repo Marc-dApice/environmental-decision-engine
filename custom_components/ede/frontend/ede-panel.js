@@ -660,9 +660,10 @@ class EDEMonitoringPanel extends HTMLElement {
       this.#main.append(element("p", "No readings are registered yet."));
       return;
     }
-    this.#main.append(dataTable(["Input name", "Home Assistant reading", "Type", "Unit"],
+    this.#main.append(dataTable(["Input name", "Input ID", "Home Assistant reading", "Type", "Unit"],
       inputs.map(input => [
         input.display_name || input.entity_id,
+        input.identifier,
         input.entity_id + (input.entity_attribute ? ` · ${input.entity_attribute}` : " · state"),
         input.data_type ?? "Set in mapping",
         input.source_unit ?? "Set in mapping",
@@ -691,6 +692,7 @@ class EDEMonitoringPanel extends HTMLElement {
     preview.type = "submit";
     form.append(element("h3", "Add input"),
       element("p", "Search by friendly name or entity ID, then choose the entity state or one attribute. A weather entity defaults to temperature when available."),
+      element("p", "New registrations get an internal ede_input. ID. They do not create a Home Assistant sensor."),
       field("Input name", name), source.element, preview, feedback,
       button("Cancel adding input", () => { invalidate(); form.remove(); }));
     form.addEventListener("submit", event => {
@@ -708,7 +710,11 @@ class EDEMonitoringPanel extends HTMLElement {
           if (attempt !== version || !form.isConnected) return;
           this.#candidate = {document: result.document, details: result.details,
             actionLabel: "Register input", successMessage: "Input registered. Open Input mappings to use it."};
-          status.textContent = "This registers the reading without creating or changing a mapped sensor.";
+          const inputs = result.document.registered_inputs ?? [];
+          const id = inputs.at(-1)?.identifier;
+          status.textContent = id
+            ? "Input ID: " + id + ". This does not create or change a mapped sensor."
+            : "This registers the reading without creating or changing a mapped sensor.";
           this.#showCandidate(feedback);
         } catch (error) {
           if (attempt === version && form.isConnected) {

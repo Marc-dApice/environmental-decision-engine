@@ -14,6 +14,7 @@ from .core.errors import ContractError
 from .core.identifiers import validate_entity_id
 from .core.registered_inputs import (
     BINDING_FIELDS,
+    allocate_input_id,
     expand_registered_inputs,
     register_legacy_inputs,
     registered_binding,
@@ -174,7 +175,8 @@ def register_numeric_input(
     title = display_name.strip()
     if not title:
         raise ContractError("Enter an input name.")
-    row = registered_binding(binding, label=title, unit=unit)
+    input_id = allocate_input_id(title, binding, {cast(str, row["identifier"]) for row in inputs})
+    row = registered_binding(binding, label=title, unit=unit, identifier=input_id)
     row.update({key: incoming[key] for key in ("data_type", "allowed_values") if key in incoming})
     explicit["registered_inputs"] = [*inputs, row]
     return explicit

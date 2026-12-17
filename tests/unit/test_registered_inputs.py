@@ -10,7 +10,7 @@ from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
 
 from custom_components.ede.core.configuration import load_configuration
 from custom_components.ede.core.errors import ConfigurationError
-from custom_components.ede.core.registered_inputs import register_legacy_inputs
+from custom_components.ede.core.registered_inputs import allocate_input_id, register_legacy_inputs
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -111,3 +111,30 @@ def test_json_schema_distinguishes_legacy_and_registered_documents() -> None:
     mapping = _rows(registered, "source_mappings")[0]
     mapping["entity_id"] = "sensor.synthetic_bypass"
     assert not validator.is_valid(registered)
+
+
+def test_new_input_id_is_readable_and_collision_safe() -> None:
+    binding: dict[str, object] = {
+        "entity_id": "sensor.synthetic_zone",
+        "integration_domain": "sensor",
+    }
+    expected = "ede_input.ac_zone_position_master"
+    assert allocate_input_id("AC Zone Position Master", binding, set()) == expected
+    assert allocate_input_id(expected, binding, set()) == expected
+    assert allocate_input_id("Temp\u00e9rature", binding, set()) == "ede_input.temperature"
+    next_id = allocate_input_id("AC Zone Position Master", binding, {expected})
+    assert next_id.startswith(expected + "_")
+    assert allocate_input_id("AC Zone Position Master", binding, {expected}) == next_id
+    assert allocate_input_id("...", binding, set()).startswith("ede_input.reading_")
+
+
+def test_existing_registered_ids_are_not_migrated_when_labels_change() -> None:
+    old = register_legacy_inputs(_legacy())
+    inputs = _rows(old, "registered_inputs")
+    reference = inputs[0]["identifier"]
+    assert str(reference).startswith("ha.input_")
+    inputs[0]["display_name"] = "Updated label"
+    moved = register_legacy_inputs(old)
+    assert _rows(moved, "registered_inputs")[0]["identifier"] == reference
+    assert _rows(moved, "source_mappings")[0]["registered_input_id"] == reference
+    assert load_configuration(moved) == load_configuration(_legacy())

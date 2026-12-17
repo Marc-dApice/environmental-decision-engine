@@ -56,6 +56,8 @@ def test_register_two_inputs_then_map_and_reuse_without_direct_binding() -> None
     assert len(_rows(stored, "registered_inputs")) == 2
     assert _rows(stored, "source_mappings") == _rows(stored, "logical_inputs") == []
     primary, backup = [cast(str, item["identifier"]) for item in _rows(stored, "registered_inputs")]
+    assert primary == "ede_input.home"
+    assert backup == "ede_input.regional"
     data = {
         "logical_input": "synthetic_outside",
         "unit": "°C",

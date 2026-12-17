@@ -165,3 +165,14 @@ memory for the latest evaluation per rule and refreshed from new evaluations aft
 reload or restart; this is not a persistent decision log or an atomic provider snapshot.
 Keep a pre-upgrade configuration if enabling rules: alpha.6 cannot load a nonempty
 rule list on rollback.
+
+### Registered input IDs
+
+New registrations made in the editor receive an internal `ede_input.<name>`
+identifier derived from the input label, such as
+`ede_input.ac_zone_position_master`. A duplicate name gets a stable suffix
+derived from the source binding. The preview and the Inputs list show the ID
+separately from the label. Changing a label does not change its identifier.
+Existing `ha.input_...` IDs and references stay valid and are not migrated.
+This is not a Home Assistant entity ID: the upstream entity and mapped
+`sensor.ede_sm_...` output keep their own identities.
