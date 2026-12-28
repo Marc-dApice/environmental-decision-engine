@@ -1,0 +1,320 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "EDE peer snapshot v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "sender",
+    "receiver",
+    "sequence",
+    "readings"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "sender": {
+      "$ref": "#/$defs/peer"
+    },
+    "receiver": {
+      "$ref": "#/$defs/peer"
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9223372036854775807
+    },
+    "readings": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "$ref": "#/$defs/reading"
+      }
+    }
+  },
+  "$defs": {
+    "peer": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "reading": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "spec",
+        "spec_revision",
+        "observed_at",
+        "status",
+        "value",
+        "quality",
+        "provenance",
+        "timestamp_kind",
+        "confidence"
+      ],
+      "properties": {
+        "spec": {
+          "$ref": "#/$defs/spec"
+        },
+        "spec_revision": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "observed_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,6})?(Z|\\+00:00)$"
+        },
+        "status": {
+          "enum": [
+            "available",
+            "unknown",
+            "unavailable"
+          ]
+        },
+        "value": {
+          "type": [
+            "number",
+            "boolean",
+            "string",
+            "null"
+          ],
+          "maxLength": 1024
+        },
+        "quality": {
+          "enum": [
+            "verified",
+            "valid",
+            "degraded",
+            "invalid",
+            "stale",
+            "missing",
+            "conflict"
+          ]
+        },
+        "provenance": {
+          "enum": [
+            "measured",
+            "reported",
+            "calculated",
+            "estimated",
+            "synthetic"
+          ]
+        },
+        "timestamp_kind": {
+          "enum": [
+            "provider_observation",
+            "ha_state_report",
+            "unknown"
+          ]
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "available"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "observed_at": {
+                "type": "string"
+              },
+              "value": {
+                "type": [
+                  "number",
+                  "boolean",
+                  "string"
+                ]
+              },
+              "timestamp_kind": {
+                "enum": [
+                  "provider_observation",
+                  "ha_state_report"
+                ]
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "value": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "timestamp_kind": {
+                "const": "unknown"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "observed_at": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "input_id",
+        "display_name",
+        "data_type",
+        "unit",
+        "allowed_values",
+        "update_behavior",
+        "expected_interval_seconds",
+        "maximum_age_seconds",
+        "binding_revision"
+      ],
+      "properties": {
+        "input_id": {
+          "type": "string",
+          "maxLength": 256,
+          "pattern": "^ede_input\\.(?!peer_)[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"
+        },
+        "display_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "data_type": {
+          "enum": [
+            "boolean",
+            "categorical",
+            "number",
+            "text"
+          ]
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "allowed_values": {
+          "type": "array",
+          "maxItems": 100,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          }
+        },
+        "update_behavior": {
+          "enum": [
+            "polling",
+            "push_with_heartbeat",
+            "event_driven",
+            "on_demand"
+          ]
+        },
+        "expected_interval_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 2592000
+        },
+        "maximum_age_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2592000
+        },
+        "binding_revision": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "data_type": {
+                "const": "categorical"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "allowed_values": {
+                "minItems": 1
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "allowed_values": {
+                "maxItems": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "data_type": {
+                "enum": [
+                  "boolean",
+                  "categorical",
+                  "text"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "unit": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "update_behavior": {
+                "enum": [
+                  "polling",
+                  "push_with_heartbeat"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "expected_interval_seconds": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

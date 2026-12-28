@@ -1,50 +1,24 @@
 # Install or update EDE
 
-The intended pilot is `v0.1.0-alpha.2` on Core 2026.12.0. Follow these steps after publication
-and separate managed download acceptance. The intended household also runs Supervisor
-2026.11.0 and HA OS 18.5 on a Raspberry Pi 5. EDE depends on Core and its built-in integrations.
+Alpha 17 is an observation-only prerelease. Minimum Home Assistant Core: 2026.12.0. Take a complete backup and keep a copy outside the host before upgrading. Keep EDE connections disabled during the initial upgrade and verify existing inputs, mappings, rules, entity identities and history.
 
-1. Take a complete Home Assistant backup and keep a copy outside the host.
-2. As a Home Assistant administrator, open **Settings → Marketplace → Add from link**.
-   Connect GitHub through its device sign-in prompt to add the repository and receive updates.
-3. Enter `https://github.com/Marc-dApice/environmental-decision-engine` and select **Add**.
-   If Marketplace asks for the content type, select **Integration**. The repository must
-   be public during managed retrieval.
-4. Open EDE in Marketplace, turn on **Pre-release**, then select and verify
-   `v0.1.0-alpha.2` in the install dialog. Confirm the actual alpha-only listing after publication.
-5. Install EDE and follow any restart prompt in **Settings → System → Repairs**. Complete the
-   setup page when it opens. If it is closed, use **Settings → Devices & services → Add
-   integration → Environmental Decision Engine**. Name the instance and finish empty setup.
-   The setup text directs administrators to the **EDE** sidebar panel. If the panel is not yet
-   visible, refresh the browser or return through **Settings → Devices & services → EDE →
-   Configure**.
-6. In **Configure → Add a source mapping**, select an existing entity. Set the input ID,
-   type, measurement scope, units, freshness and the expected cadence where known.
-   Check semantic verification only when the source measures the declared input.
-7. Open **EDE → Input mappings**, select the logical input and review its sources in priority
-   order. Choose a second existing Home Assistant entity under **Add a backup source**, confirm
-   equivalent meaning and scope, then preview. Verify that the panel says the existing sensor
-   will be updated and shows the expected name and entity ID before saving. A lower priority
-   number makes a mapping preferred.
-8. Open **EDE → Resolved entities** and copy the stable resolved entity ID into an ordinary
-   read-only dashboard or observation-only automation.
-9. Use Marketplace for upgrades and reinstallation. Keep a pre-update backup and review
-   storage compatibility before restarting. See [rollback](ROLLBACK.md).
+1. Open **Settings → Marketplace** and find Environmental Decision Engine. If needed, add the repository as an integration: https://github.com/Marc-dApice/environmental-decision-engine.
+2. Enable prerelease versions, select **v0.1.0-alpha.17**, and verify the offered version before installing. Follow the restart prompt.
+3. Open EDE in the sidebar and verify the displayed version, existing mapped entities and monitoring. Take another backup before configuring new features.
 
-For an alpha.1 upgrade, take a full backup first. Alpha.2 migrates eligible temperature
-metadata without changing logical-input identifiers, unique IDs, entity IDs, user names,
-source mappings or Recorder history. Verify those items and the EDE sidebar after restart.
+## Pilot LAN connections
 
-Core 2026.11 and later use the built-in successor to HACS. See the official
-[Marketplace instructions](https://www.home-assistant.io/integrations/marketplace/),
-[integration guide](https://contributors.home-assistant.io/marketplace/guides/integrations/)
-and [version guide](https://contributors.home-assistant.io/marketplace/guides/releases/).
+Use trusted HA admin sessions and the same private IPv4 subnet. Do not expose the dedicated listener through port forwarding or external proxies. Both instances must run compatible Alpha 17. Pairing secrets are scoped EDE credentials, not HA access tokens.
 
-The full configuration export under **Settings** is private. **Diagnostics** offers separate
-redacted JSON and text reports. Keep external consumers observation-only.
+1. On each EDE, open **Settings → EDE Connections** and create its identity. Note the receiver identity and LAN IP.
+2. On the receiver enable LAN connections on its own private IP with listen port **0** (receive only).
+3. On the sender enable LAN connections on its own private IP with an unused dedicated port (e.g. 8446). Select exactly the raw registered inputs you intend to share, enter the receiver identity/IP and create the pairing.
+4. Copy the one-time pairing bundle privately into the receiver; verify the certificate SHA-256 fingerprint directly on the sender, then pair. Clear the bundle once entered. Do not share credentials through chat or support logs.
+5. Refresh the receiver Connections page. Review the input specification, expected interval, original observation time and status, then accept each desired input. Map accepted inputs through the existing Input mappings page. Initially use a non-sensitive synthetic reading and verify disconnect/revoke before adopting more data.
+6. To change the outbound share set select the connected receiver and save its share list. The receiver must review changed source specifications. To withdraw trust, revoke the relevant peer; old data is withheld. Pairing supports both directions independently.
 
-## Recovery ZIP
+New listener and polling are explicitly disabled after a cold HA restart. Config-entry reloads preserve intentional activation within the current HA session. Restore of a backup requires revoking/re-pairing and rotating credentials before enabling. Credentials and certificate expire within 90 days. Source age is not refreshed by repeat polling. Do not publish peer storage, configuration exports or credentials. This alpha does not support WAN access, mapped-output sharing or remote management.
 
-Use the recovery ZIP for isolated validation or recovery. Verify its SHA-256 against
-`SHA256SUMS`. With Core stopped, extract `custom_components/ede/` into the configuration root.
-Keep `.storage` outside the integration directory. Use Marketplace for normal installation.
+## Rollback
+
+Disable peer connections and revoke trust before reverting. Restore the complete matching pre-upgrade backup, including EDE configuration/history, if the new configuration is not backward compatible. See [rollback](ROLLBACK.md). For isolated manual recovery, verify `ede.zip` or the recovery ZIP against `SHA256SUMS`; do not overwrite an active installation without a tested backup.

@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
@@ -17,7 +19,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.loader import async_get_integration
 
 from . import EDE_VERSION
-from .core.configuration import EDEConfiguration, load_configuration
+from .core.configuration import EDEConfiguration, load_configuration, shadow_rule_document
 from .core.errors import ContractError
 from .core.identifiers import validate_dotted_identifier
 from .core.registered_inputs import register_legacy_inputs
@@ -44,6 +46,7 @@ from .version_info import dashboard_versions
 _ASSET = f"/ede-assets/{EDE_VERSION}/ede-panel.js"
 _LIMIT = 256_000
 _DATA = "ede_panel_setup"
+_RETAIN_PANELS = "ede_panels_during_activation"
 _LAB_MARKER = ".ede-enable-synthetic-sandbox-lab"
 _LAB = "ede_synthetic_sandbox_lab"
 
@@ -67,6 +70,8 @@ async def register_panel(hass: HomeAssistant, entry_id: str) -> None:
             )
             websocket_api.async_register_command(hass, websocket_panel)
             hass.data["ede_panel_registered"] = True
+    if _retained_panel(hass, entry_id):
+        return
     integration = await async_get_integration(hass, DOMAIN)
     versions = dashboard_versions(integration.manifest.get("version"))
     await panel_custom.async_register_panel(
@@ -81,9 +86,29 @@ async def register_panel(hass: HomeAssistant, entry_id: str) -> None:
     )
 
 
+def _retained_panel(hass: HomeAssistant, entry_id: str) -> bool:
+    return entry_id in hass.data.get(_RETAIN_PANELS, ()) and frontend.async_panel_exists(
+        hass, panel_path(entry_id)
+    )
+
+
 @callback
 def unregister_panel(hass: HomeAssistant, entry_id: str) -> None:
-    frontend.async_remove_panel(hass, panel_path(entry_id))
+    if not _retained_panel(hass, entry_id):
+        frontend.async_remove_panel(hass, panel_path(entry_id))
+
+
+@contextmanager
+def _hold_panel_for_activation(hass: HomeAssistant, entry: ConfigEntry) -> Iterator[None]:
+    """Keep HA from routing away when a configuration save reloads EDE."""
+    retained: set[str] = hass.data.setdefault(_RETAIN_PANELS, set())
+    retained.add(entry.entry_id)
+    try:
+        yield
+    finally:
+        retained.discard(entry.entry_id)
+        if entry.state is not ConfigEntryState.LOADED:
+            frontend.async_remove_panel(hass, panel_path(entry.entry_id), warn_if_unknown=False)
 
 
 def _preview(
@@ -159,12 +184,13 @@ async def _activate(
             CONF_SIGNATURES: signatures,
         },
     )
-    if await hass.config_entries.async_reload(entry.entry_id):
-        return
-    hass.config_entries.async_update_entry(entry, options=options)
-    for entity_id in reserved:
-        er.async_get(hass).async_remove(entity_id)
-    recovered = await hass.config_entries.async_reload(entry.entry_id)
+    with _hold_panel_for_activation(hass, entry):
+        if await hass.config_entries.async_reload(entry.entry_id):
+            return
+        hass.config_entries.async_update_entry(entry, options=options)
+        for entity_id in reserved:
+            er.async_get(hass).async_remove(entity_id)
+        recovered = await hass.config_entries.async_reload(entry.entry_id)
     raise ValueError(
         "Activation failed; "
         + (
@@ -222,6 +248,8 @@ def _reserve_new_outputs(
                 "activate",
                 "previous",
                 "restore",
+                "preview_shadow_rule",
+                "save_shadow_rule",
                 "preview_source",
                 "preview_add_source",
                 "preview_add_input",
@@ -234,9 +262,15 @@ def _reserve_new_outputs(
                 "synthetic_lab",
                 "cancel_simulation",
                 "pause_source",
+                "connections",
             )
         ),
         probatio.Optional("document"): dict,
+        probatio.Optional("connection_action"): str,
+        probatio.Optional("connection_data"): dict,
+        probatio.Optional("rule"): dict,
+        probatio.Optional("edit_rule_id"): str,
+        probatio.Optional("base_revision"): str,
         probatio.Optional("confirmation"): str,
         probatio.Optional("identifier"): str,
         probatio.Optional("human"): bool,
@@ -256,6 +290,7 @@ def _reserve_new_outputs(
         probatio.Optional("timestamp_attribute"): str,
         probatio.Optional("source_unit"): str,
         probatio.Optional("measurement_scope"): str,
+        probatio.Optional("measurement_semantics"): str,
         probatio.Optional("priority"): int,
         probatio.Optional("freshness"): int,
         probatio.Optional("cadence"): int,
@@ -278,11 +313,72 @@ async def websocket_panel(
     try:
         if operation == "status":
             result = await runtime.status()
+        elif operation == "connections":
+            action = msg.get("connection_action", "status")
+            data = msg.get("connection_data", {})
+            # Pairing credential and certificate errors have a deliberately generic result.
+            # Runtime reloading is serialized against other configuration edits.
+            async with runtime.configuration_lock:
+                if entry.runtime_data is not runtime:
+                    raise ValueError("Configuration changed; refresh Connections")
+                try:
+                    result = await runtime.connections.command(action, data)
+                    if action == "accept":
+                        row = cast(dict[str, Any], result)
+                        current = runtime.document
+                        draft = register_legacy_inputs(current.to_dict())
+                        rows = cast(list[dict[str, Any]], draft["registered_inputs"])
+                        draft["registered_inputs"] = [
+                            item for item in rows if item["identifier"] != row["identifier"]
+                        ] + [row]
+                        try:
+                            candidate, _, _ = _preview(hass, entry, current, draft)
+                            await _activate(hass, entry, candidate, restoring=False)
+                        except Exception:
+                            active = runtime_for(entry)
+                            await active.connections.command("reject", data)
+                            raise
+                        result = {"registered_input_id": row["identifier"]}
+                except (OSError, PermissionError, TypeError, KeyError) as err:
+                    raise ValueError(
+                        "Connection operation unavailable; review configuration"
+                    ) from err
         elif operation == "export":
             result = {
                 "document": register_legacy_inputs(runtime.document.to_dict()),
                 "can_restore": CONF_PREVIOUS in entry.options,
             }
+        elif operation in ("preview_shadow_rule", "save_shadow_rule"):
+            async with runtime.configuration_lock:
+                current = runtime.document
+                if (
+                    entry.runtime_data is not runtime
+                    or msg.get("base_revision") != current.revision
+                    or configuration(entry).revision != current.revision
+                ):
+                    raise ValueError("Configuration changed. Refresh and preview your draft again.")
+                rule = msg.get("rule")
+                if not isinstance(rule, dict):
+                    raise ValueError("Provide a shadow rule to preview or save.")
+                rule_document = shadow_rule_document(
+                    current, rule, edit_rule_id=msg.get("edit_rule_id")
+                )
+                candidate, token, _ = _preview(hass, entry, current, rule_document)
+                if operation == "save_shadow_rule":
+                    if msg.get("confirmation") != token:
+                        raise ValueError("Preview this exact rule before saving.")
+                    await _activate(hass, entry, candidate, restoring=False)
+                    result = {"revision": candidate.revision}
+                else:
+                    edited = next(item for item in candidate.rules if item.identifier == rule["id"])
+                    decision = await runtime.preview_shadow_rule(
+                        edited, candidate.revision, candidate.rules
+                    )
+                    result = {
+                        "base_revision": current.revision,
+                        "confirmation": token,
+                        "decision": decision,
+                    }
         elif operation == "diagnostic":
             result = await runtime.diagnostic(msg["identifier"], human=msg.get("human", False))
         elif operation == "acknowledge":
@@ -313,6 +409,7 @@ async def websocket_panel(
                 msg["entity"],
                 msg.get("entity_attribute"),
                 msg["display_name"],
+                source_unit_override=msg.get("source_unit"),
             )
             candidate, _, details = _preview(hass, entry, runtime.document, addition)
             result = {"document": candidate.to_dict(), "details": details}
@@ -321,6 +418,10 @@ async def websocket_panel(
             identifier = msg["logical_input"].strip()
             if "." not in identifier:
                 identifier = f"custom.{identifier}"
+            if creating and not identifier.startswith("custom."):
+                raise ValueError(
+                    "Use an Output ID without a prefix; ede_input. is for source registrations."
+                )
             validate_dotted_identifier(identifier)
             if creating and any(
                 item.identifier == identifier for item in runtime.document.logical_inputs
@@ -339,6 +440,7 @@ async def websocket_panel(
                     "unit": msg.get("unit"),
                     "source_unit": msg.get("source_unit"),
                     "measurement_scope": msg["measurement_scope"],
+                    "measurement_semantics": msg.get("measurement_semantics"),
                     "priority": msg["priority"],
                     "freshness": msg["freshness"],
                     "cadence": msg.get("cadence"),
@@ -440,6 +542,12 @@ async def websocket_panel(
             candidate, _, details = _preview(hass, entry, runtime.document, addition)
             result = {"document": candidate.to_dict(), "details": details}
         else:
+            if (
+                operation == "preview"
+                and msg.get("base_revision") is not None
+                and (msg["base_revision"] != runtime.document.revision)
+            ):
+                raise ValueError("Configuration changed. Refresh and preview again.")
             restoring = operation in ("previous", "restore")
             value = entry.options.get(CONF_PREVIOUS) if restoring else msg.get("document")
             candidate, token, result = _preview(

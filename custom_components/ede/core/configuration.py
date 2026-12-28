@@ -9,6 +9,7 @@ from math import isfinite
 from typing import cast
 
 from .assurance_settings import AssuranceSettings
+from .calculations import Calculation, calculation_order, parse_calculations
 from .contracts import (
     ConflictPolicy,
     Criticality,
@@ -25,6 +26,8 @@ from .contracts import (
     SourceSelectionPolicy,
 )
 from .dependencies import validate_feedback
+from .domains.smart_ac import DOMAIN as SMART_AC_DOMAIN
+from .domains.smart_ac import parse_smart_ac
 from .errors import ConfigurationError, ContractError
 from .identifiers import validate_domain, validate_entity_id
 from .json_value import FrozenJsonArray, FrozenJsonObject, freeze_json, thaw_json
@@ -53,6 +56,7 @@ class EDEConfiguration:
     logical_inputs: tuple[LogicalInputContract, ...]
     source_mappings: tuple[SourceMapping, ...]
     rules: tuple[ShadowRule, ...] = ()
+    calculated_inputs: tuple[Calculation, ...] = ()
     assurance: AssuranceSettings = field(default_factory=AssuranceSettings)
     registered_inputs: FrozenJsonArray | None = field(default=None, compare=False)
     registered_references: tuple[str, ...] = field(default=(), compare=False)
@@ -93,6 +97,11 @@ class EDEConfiguration:
             "logical_inputs": [_logical_input_to_dict(item) for item in self.logical_inputs],
             "source_mappings": [_source_mapping_to_dict(item) for item in self.source_mappings],
             "rules": [rule.to_dict() for rule in self.rules],
+            **(
+                {"calculated_inputs": [item.to_dict() for item in self.calculated_inputs]}
+                if self.calculated_inputs
+                else {}
+            ),
             "assurance": {
                 "retention_days": self.assurance.retention_days,
                 "max_records": self.assurance.max_records,
@@ -103,6 +112,31 @@ class EDEConfiguration:
                 "publish_incidents": self.assurance.publish_incidents,
             },
         }
+
+
+def shadow_rule_document(
+    current: EDEConfiguration, rule: dict[str, object], *, edit_rule_id: str | None = None
+) -> dict[str, object]:
+    """Stage an explicit append or replacement without mutating the active revision.
+
+    The caller must validate the complete candidate and bind confirmation to the
+    active base revision. An edit can never implicitly create or rename a rule.
+    """
+    rows = [item.to_dict() for item in current.rules]
+    if edit_rule_id is None:
+        rows.append(rule)
+    else:
+        if rule.get("id") != edit_rule_id:
+            raise ConfigurationError("$.rules", "An existing rule ID cannot be changed")
+        for index, existing in enumerate(current.rules):
+            if existing.identifier == edit_rule_id:
+                rows[index] = rule
+                break
+        else:
+            raise ConfigurationError("$.rules", "The rule to edit no longer exists")
+    result = current.to_dict()
+    result["rules"] = rows
+    return result
 
 
 def _object(value: object, path: str) -> Mapping[str, object]:
@@ -699,7 +733,10 @@ def _parse_rules(
     for index, raw_rule in enumerate(raw):
         path = f"$.rules[{index}]"
         rule = _object(raw_rule, path)
-        _strict_keys(rule, {"id", "mode", "output", "required_inputs", "clauses"}, path)
+        _strict_keys(rule, {"id", "mode", "output", "required_inputs", "clauses", "priority"}, path)
+        priority = _integer(rule.get("priority", 100), f"{path}.priority")
+        if not 1 <= priority <= 1000:
+            raise ConfigurationError(f"{path}.priority", "must be between 1 and 1000")
         identifier = slug(_required(rule, "id", path), f"{path}.id")
         if _required(rule, "mode", path) != "shadow":
             raise ConfigurationError(f"{path}.mode", "only explicit shadow mode is supported")
@@ -739,7 +776,9 @@ def _parse_rules(
             )
         if _duplicates([clause.identifier for clause in clauses]):
             raise ConfigurationError(f"{path}.clauses", "duplicate clause identifier")
-        rules.append(ShadowRule(identifier, output, tuple(sorted(required)), tuple(clauses)))
+        rules.append(
+            ShadowRule(identifier, output, tuple(sorted(required)), tuple(clauses), priority)
+        )
     if _duplicates([rule.identifier for rule in rules]):
         raise ConfigurationError("$.rules", "duplicate rule identifier")
     return tuple(rules)
@@ -770,6 +809,7 @@ def load_configuration(
             "source_mappings",
             "rules",
             "assurance",
+            "calculated_inputs",
         },
         "$",
     )
@@ -793,6 +833,7 @@ def load_configuration(
         ),
         logical_inputs=logical_inputs,
         rules=rules,
+        calculated_inputs=parse_calculations(root.get("calculated_inputs", [])),
         source_mappings=tuple(
             _parse_source_mapping(item, f"$.source_mappings[{index}]")
             for index, item in enumerate(
@@ -806,6 +847,41 @@ def load_configuration(
         registered_references=references,
     )
     _validate_semantics(configuration)
+    for domain in configuration.domains:
+        if domain.identifier == SMART_AC_DOMAIN and domain.enabled:
+            parse_smart_ac(thaw_json(domain.settings), configuration.logical_inputs)
+    calculation_order(
+        configuration.logical_inputs, configuration.source_mappings, configuration.calculated_inputs
+    )
+    if (
+        any(
+            mapping.integration_domain == "ede_peer" or mapping.entity_id.startswith("ede_peer.")
+            for mapping in configuration.source_mappings
+        )
+        and registered_inputs is None
+    ):
+        raise ConfigurationError(
+            "$.source_mappings", "peer mappings require a registered peer input"
+        )
+    recipes = {item.identifier: item for item in configuration.calculated_inputs}
+    for row in _list(original.get("registered_inputs", []), "$.registered_inputs"):
+        reading = _object(row, "$.registered_inputs")
+        entity = reading.get("entity_id")
+        if reading.get("integration_domain") == "calculated" or (
+            isinstance(entity, str) and entity.startswith("calculated.")
+        ):
+            recipe = recipes.get(entity) if isinstance(entity, str) else None
+            if (
+                recipe is None
+                or reading.get("integration_domain") != "calculated"
+                or reading.get("data_type") != "number"
+                or reading.get("source_unit") != recipe.result_contract[1]
+                or any(
+                    reading.get(field) is not None
+                    for field in ("registry_id", "entity_attribute", "timestamp_attribute")
+                )
+            ):
+                raise ConfigurationError("$.registered_inputs", "invalid calculation registration")
     if configuration.assurance.published_inputs - {
         item.identifier for item in configuration.logical_inputs
     }:

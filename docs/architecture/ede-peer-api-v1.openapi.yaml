@@ -1,0 +1,59 @@
+
+# Versioned EDE read-only peer transport contract (LAN pilot).
+openapi: 3.1.0
+info:
+  title: EDE peer observation exchange
+  version: 1.0.0-draft
+servers:
+  - url: https://{lan_address}:{port}
+    variables:
+      lan_address:
+        default: 192.168.0.10
+      port:
+        default: '8444'
+paths:
+  /ede/peers/v1/snapshot:
+    get:
+      operationId: readSharedInputs
+      description: >
+        Side-effect-free read except durable per-peer sequence allocation. Caller
+        authenticates with its direction-specific scoped EDE credential and
+        confirmed identity. TLS peer certificate must be pinned. No redirects.
+        Successful response is the full current share set for this requester.
+      security:
+        - peerCredential: []
+      parameters:
+        - in: header
+          name: X-EDE-Receiver
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Complete peer-scoped snapshot; empty readings revoke all previous readings.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: ../../custom_components/ede/schemas/connection-snapshot-v1.schema.json
+        '401':
+          description: Missing, invalid, expired or revoked peer credential; no data.
+        '429':
+          description: Rate limited, retry only after the bounded backoff.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+        '503':
+          description: Snapshot unavailable; receiver does not refresh source timestamps.
+components:
+  securitySchemes:
+    peerCredential:
+      type: http
+      scheme: bearer
+      bearerFormat: EDE scoped random credential

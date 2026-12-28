@@ -136,6 +136,7 @@ class Assurance:
                 "paused"
             ]:
                 self._signals[mapping_id] = SourceSignals(paused=True)
+                self.sources.set_calculation_paused(mapping_id, True, self._clock)
                 continue
             self._start_epoch(mapping_id, self._clock)
 
@@ -177,6 +178,8 @@ class Assurance:
         for key, mapping in self._mappings.items():
             signals = self._signals.get(key, SourceSignals())
             self._signals[key] = SourceSignals(paused=signals.paused)
+            if signals.paused and mapping.enabled:
+                self.sources.set_calculation_paused(key, True, at)
             if mapping.enabled and not signals.paused:
                 self._start_epoch(key, at)
         self._sample(self._clock)
@@ -307,6 +310,7 @@ class Assurance:
             if mapped.history_key != identity.history_key:
                 continue
             self._signals[key] = replace(self._signals.get(key, SourceSignals()), paused=paused)
+            self.sources.set_calculation_paused(key, paused, at)
             if paused and self._mappings[key].enabled:
                 self.sources.invalidate(key, at)
         now = utc_us(at)
@@ -491,6 +495,11 @@ class Assurance:
             if row.data["notified"] is not None
         }
         with self.store.transaction():
+            for key, mapping in self._mappings.items():
+                if mapping.integration_domain == "calculated":
+                    observation, _ = self.sources.report_evidence(key)
+                    if observation is not None and observation.calculation is not None:
+                        self._reported.add(key)
             for result in snapshots:
                 self.health.track(result, at)
                 if result.eligibility_profile.name == "publication":

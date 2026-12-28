@@ -1,33 +1,20 @@
-# EDE v0.1.0-alpha.2 — Setup and temperature statistics
+# EDE v0.1.0-alpha.17 — LAN Connections pilot
 
-This focused update makes the monitoring pilot easier to find and configure. Add EDE from
-**Settings → Devices & services**, then open the administrator-only **EDE** sidebar panel. The
-Input mappings view explains the workflow, shows an existing logical input's primary and backup
-sources in priority order, and lets an administrator select another Home Assistant entity as a
-fallback. Before saving, EDE identifies whether the resolved sensor is new or existing and shows
-its name and entity ID.
+This cumulative prerelease includes the Alpha 9–16 registered-input, rule manager, summary, calculated-input, arbitration and Smart AC shadow improvements. Alpha 17 adds admin-owned read-only connections between EDE instances. Existing rules remain observation-only; no device actions are dispatched.
 
-Eligible instantaneous temperature outputs now carry Home Assistant's temperature device class
-and measurement state class. The alpha.1 migration preserves configuration keys, registry
-identity, user-assigned names and entity IDs, and existing Recorder history. It does not infer
-metadata for unknown, accumulated or unit-incompatible inputs.
+## EDE Connections
 
-The corrected candidate also migrates the preserved `custom.external_temprature` contract found
-in the released alpha.1 sandbox fixture and in entries already processed by the initial alpha.2
-minor-v2 build. It retains that public misspelling and advances the entry to minor version 3 only
-after compatible output and source units, descriptive temperature evidence and non-conflicting
-publication metadata are established.
+- Per-instance random identity and separately paired sender/receiver scopes, one-to-many and many-to-one.
+- Explicit private IPv4 network/interface and port; no public discovery, internet or remote administration.
+- 90-day scoped credentials, pinned TLS certificates, per-peer input share lists and revocation.
+- Received source specification, type, unit, allowed values, source binding revision, source report time, expected cadence (when declared), quality and confidence. Changed specifications require fresh approval. Imported inputs cannot be re-exported.
+- Accepted remote inputs appear in the ordinary EDE input registry and can be mapped. A synthetic HA entity with the reserved virtual ID cannot impersonate a peer.
+- Connections start disabled on a cold Home Assistant restart. Owner must activate explicitly; after restoring a backup, revoke/re-pair before activation. Certificate renewal is an owner maintenance step and automated rollover is not implemented in this pilot.
 
-The managed package still declares Home Assistant Core 2026.12.0 as its minimum. Isolated
-acceptance uses the exact released alpha.1 ZIP as the upgrade baseline and the exact candidate
-ZIP for fresh-install and browser tests. The distribution includes `ede.zip`, a recovery ZIP,
-SHA-256 checksums and Apache-2.0 notices.
+## Verification boundaries
 
-EDE remains observation-only: it contains no generic service dispatcher or physical-command
-path. External Home Assistant automations that consume EDE entities can independently have
-physical consequences, so the pilot should use observation-only consumers.
+See the [project status](docs/PROJECT_STATUS.md) and [installation guide](INSTALLATION.md). The exact build has isolated Core and synthetic TLS evidence, not independent live household deployment. The initial production installation should keep peer connections disabled until the owner selects inputs and separately approves pairing. Existing telemetry and device controls do not change.
 
-Follow the [installation guide](INSTALLATION.md) only after the candidate is published. Take a
-complete backup before [upgrading or restoring](ROLLBACK.md), then follow the
-[pilot acceptance plan](PILOT_TEST_PLAN.md). Marketplace acceptance, sustained hardware use and
-household acceptance remain separate evidence gates. See the [D0 handover](docs/D0_HANDOVER.md).
+## Security review
+
+EDE has no additional manifest package dependencies. The release test dependency inventory still reports four unique orjson advisories and Pillow CVE-2026-137940 in packages pinned by the supported Home Assistant Core baseline. This is an upstream dependency exposure, not an EDE patch or a clean audit. EDE parses peer snapshots with the Python standard library and does not process untrusted images. The CI advisory check is retained. No dependency overrides or advisory suppressions are included.

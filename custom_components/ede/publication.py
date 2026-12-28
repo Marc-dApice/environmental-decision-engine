@@ -17,6 +17,7 @@ from .core.contracts import (
 )
 from .core.dependencies import validate_feedback
 from .core.errors import ConfigurationError, ContractError
+from .core.observation import ObservationProvenance
 from .core.source_manager import ResolvedInput
 
 _SENSOR_UNITS = {
@@ -298,6 +299,11 @@ def project_state(descriptor: PublicationDescriptor, result: ResolvedInput) -> P
             ("source_quality", result.quality.value),
             ("selection_reason", result.reason.value),
             ("observation_scope", descriptor.signature.scope),
+            *(
+                (("observation_provenance", "calculated"),)
+                if result.provenance is ObservationProvenance.CALCULATED
+                else ()
+            ),
         )
         if descriptor.diagnostics
         else ()

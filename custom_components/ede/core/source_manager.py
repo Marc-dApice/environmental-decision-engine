@@ -2,11 +2,12 @@
 
 from collections import defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from itertools import combinations
 
+from .calculations import Calculation, CalculationEvidence, ComponentEvidence, calculation_order
 from .configuration import EDEConfiguration, measurement_scopes
 from .contracts import (
     ConflictPolicy,
@@ -207,6 +208,8 @@ def _fallback_restriction(
     if not profile.require_independent_fallback:
         return None
     assert preferred is not None  # A ranked candidate always has a preferred source.
+    if "calculated" in (mapping.integration_domain, preferred.integration_domain):
+        return EligibilityReason.UPSTREAM_UNVERIFIED
     if mapping.upstream_dependency_id is None or preferred.upstream_dependency_id is None:
         return EligibilityReason.UPSTREAM_UNVERIFIED
     if mapping.upstream_dependency_id == preferred.upstream_dependency_id:
@@ -232,6 +235,21 @@ class SourceManager:
         ):
             by_input[mapping.logical_input_id].append(mapping)
         self._scopes = measurement_scopes(configuration)
+        self._revision = configuration.revision
+        self._calculations = {item.identifier: item for item in configuration.calculated_inputs}
+        self._order = calculation_order(
+            configuration.logical_inputs,
+            configuration.source_mappings,
+            configuration.calculated_inputs,
+        )
+        self._internal = {
+            key: source
+            for key, source in self._mappings.items()
+            if source.integration_domain == "calculated"
+        }
+        self._calculation_paused: set[str] = set()
+        self._calculation_resume_after: dict[str, datetime] = {}
+        self._calculation_reasons: dict[str, str] = {}
         profile_by_name = {"default": EligibilityProfile("default")}
         for profile in profiles:
             if profile.name in profile_by_name or profile.name == "publication":
@@ -258,6 +276,8 @@ class SourceManager:
     def ingest(self, mapping_id: str, report: SourceReport) -> bool:
         """Accept fresh evidence. Return false for a replay, late delivery or cache read."""
         mapping = self._mappings[mapping_id]
+        if mapping_id in self._internal:
+            return False  # A HA event cannot impersonate a calculated result.
         receipt = report.received_at.astimezone(UTC)
         if self._clock is not None and receipt < self._clock:
             return False
@@ -311,6 +331,8 @@ class SourceManager:
         """Make the source ineligible on independently supplied negative evidence."""
         self.advance(at)
         mapping = self._mappings[mapping_id]
+        if mapping_id in self._internal:
+            self._calculation_paused.add(mapping_id)
         report = SourceReport(None, mapping.source_unit, at, status=ObservationStatus.UNAVAILABLE)
         observation, _ = normalize_report(report, mapping, self._inputs[mapping.logical_input_id])
         self._reports[mapping_id] = observation
@@ -348,9 +370,142 @@ class SourceManager:
             deadline = min(deadline, observation.valid_until.astimezone(UTC))
         return deadline
 
+    def set_calculation_paused(self, mapping_id: str, paused: bool, at: datetime) -> None:
+        if mapping_id not in self._internal:
+            return
+        if paused:
+            self._calculation_paused.add(mapping_id)
+        else:
+            self._calculation_paused.discard(mapping_id)
+            self._calculation_resume_after[mapping_id] = at
+        self.advance(at)
+        self._evaluate(at)
+
+    def calculation_reason(self, mapping_id: str) -> str | None:
+        return self._calculation_reasons.get(mapping_id)
+
+    def _calculate(self, mapping: SourceMapping, recipe: Calculation, at: datetime) -> None:
+        observations: list[Observation] = []
+        evidence: list[ComponentEvidence] = []
+        values: dict[str, float] = {}
+        deadlines: list[datetime] = []
+        reason = "eligible"
+        if mapping.identifier in self._calculation_paused:
+            reason = "paused"
+        else:
+            for name, logical_id in recipe.inputs:
+                result = self._resolved[logical_id, "default"]
+                observation = result.observation
+                if (
+                    observation is None
+                    or result.conflicts
+                    or result.quality
+                    not in (QualityClassification.VALID, QualityClassification.VERIFIED)
+                    or result.valid_until is None
+                    or at >= result.valid_until
+                    or (
+                        mapping.identifier in self._calculation_resume_after
+                        and observation.received_at
+                        <= self._calculation_resume_after[mapping.identifier]
+                    )
+                    or isinstance(result.value, bool)
+                    or not isinstance(result.value, int | float)
+                ):
+                    reason = f"component_unavailable:{name}"
+                    break
+                component_value = float(result.value)
+                values[name] = component_value
+                observations.append(observation)
+                deadlines.append(result.valid_until)
+                evidence.append(
+                    ComponentEvidence(
+                        name,
+                        logical_id,
+                        observation.physical_source_id,
+                        observation.source_entity_id,
+                        observation.raw_value,
+                        component_value,
+                        observation.observed_at.isoformat() if observation.observed_at else None,
+                        observation.effective_timestamp.isoformat(),
+                        observation.received_at.isoformat(),
+                        result.valid_until.isoformat(),
+                        observation.provenance.value,
+                    )
+                )
+        value = None
+        if reason == "eligible":
+            times = [item.effective_timestamp for item in observations]
+            if max(times) - min(times) > recipe.max_skew:
+                reason = "timestamp_misalignment"
+            else:
+                value = recipe.compute(values)
+                if value is None:
+                    reason = "invalid_calculation"
+        self._calculation_reasons[mapping.identifier] = reason
+        prior = self._reports.get(mapping.identifier)
+        if value is None:
+            if prior is None or prior.status is ObservationStatus.AVAILABLE:
+                self._reports[mapping.identifier], self._issues[mapping.identifier] = (
+                    normalize_report(
+                        SourceReport(
+                            None,
+                            mapping.source_unit,
+                            at,
+                            status=ObservationStatus.UNAVAILABLE,
+                            provenance=ObservationProvenance.CALCULATED,
+                        ),
+                        mapping,
+                        self._inputs[mapping.logical_input_id],
+                    )
+                )
+            return
+        # Do not mint new observations or recovery credits on timer ticks. Evidence
+        # timestamps/expiry are inherited, not reset to the calculation clock.
+        if (
+            prior is not None
+            and prior.calculation is not None
+            and prior.calculation.components == tuple(evidence)
+        ):
+            return
+        received = max(item.received_at for item in observations)
+        oldest = min(item.effective_timestamp for item in observations)
+        report = SourceReport(
+            value,
+            mapping.source_unit,
+            received,
+            oldest,
+            min(deadlines),
+            provenance=ObservationProvenance.CALCULATED,
+            confidence=min(item.evidence_confidence for item in observations),
+        )
+        observation, issue = normalize_report(
+            report, mapping, self._inputs[mapping.logical_input_id]
+        )
+        self._reports[mapping.identifier] = replace(
+            observation,
+            calculation=CalculationEvidence(
+                recipe.identifier,
+                recipe.kind,
+                self._revision,
+                at,
+                recipe.parameters,
+                tuple(evidence),
+            ),
+        )
+        self._issues[mapping.identifier] = issue
+
     def _evaluate(self, at: datetime) -> None:
-        for key, profile in self._profiles.items():
-            self._resolved[key] = self._resolve_at(key, profile, at)
+        if not self._internal:
+            for key, profile in self._profiles.items():
+                self._resolved[key] = self._resolve_at(key, profile, at)
+            return
+        for logical_id in self._order:
+            for mapping in self._internal.values():
+                if mapping.logical_input_id == logical_id:
+                    self._calculate(mapping, self._calculations[mapping.entity_id], at)
+            for key, profile in self._profiles.items():
+                if key[0] == logical_id:
+                    self._resolved[key] = self._resolve_at(key, profile, at)
 
     def _resolve_at(
         self,

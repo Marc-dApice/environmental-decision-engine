@@ -5,7 +5,7 @@ import logging
 from collections import defaultdict, deque
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -38,17 +38,28 @@ from homeassistant.helpers.event import (
 )
 
 from .assurance_publication import describe_assurance, project_assurance
+from .connections import Connections
 from .core.assurance import Assurance
+from .core.components import Component
 from .core.configuration import EDEConfiguration, load_configuration
 from .core.contracts import DataType, MeasurementKind, SourceMapping
+from .core.domains.smart_ac import (
+    DOMAIN as SMART_AC_DOMAIN,
+)
+from .core.domains.smart_ac import (
+    SmartACMemory,
+    evaluate_smart_ac,
+    parse_smart_ac,
+)
 from .core.errors import ConfigurationError, ContractError
 from .core.health import SourceIdentity
 from .core.history import HistoryError, HistoryRecord, from_us, utc_us
 from .core.incidents import INCIDENT_EVENT, NotificationEvent, Severity
+from .core.json_value import thaw_json
 from .core.normalization import ReportIssue, SourceReport, normalize_report
 from .core.observation import ObservationStatus
 from .core.reliability import Evidence, Period
-from .core.rules import ShadowDecision
+from .core.rules import ShadowDecision, ShadowRule, arbitrate, evaluate_resolved
 from .publication import (
     PublicationDescriptor,
     PublicationSignature,
@@ -57,6 +68,7 @@ from .publication import (
     project_state,
 )
 from .simulation import Fault, Trial
+from .smart_ac_publication import describe_smart_ac, project_smart_ac
 
 DOMAIN = "ede"
 CONF_DOCUMENT = "document"
@@ -77,6 +89,10 @@ def configuration(entry: ConfigEntry) -> EDEConfiguration:
 
 def binding(registry: er.EntityRegistry, mapping: SourceMapping) -> tuple[str, SourceIdentity]:
     """Resolve configured registry identity, with entity-ID binding for legacy documents."""
+    if mapping.integration_domain in {"calculated", "ede_peer"}:
+        return mapping.entity_id, SourceIdentity(
+            mapping.physical_source_id, mapping.integration_domain, mapping.entity_id
+        )
     registered = registry.async_get(mapping.registry_id or mapping.entity_id)
     if registered is not None and registered.platform == DOMAIN:
         raise ConfigurationError("$.source_mappings", "EDE output selected as a source")
@@ -111,7 +127,10 @@ def describe_configuration(
             ) is not None and registered.platform == DOMAIN:
                 raise ConfigurationError("$.source_mappings", "Dependency contains an EDE output")
     assurance = describe_assurance(document, entry.entry_id)
-    other = tuple(item.descriptor for item in assurance)
+    other = (
+        *tuple(item.descriptor for item in assurance),
+        *describe_smart_ac(document, entry.entry_id),
+    )
     return (
         *prepare_publication(
             document, entry.entry_id, other_outputs=other, retained_signatures=_retained(entry)
@@ -226,6 +245,8 @@ class Runtime:
             item.identifier: item for item in document.source_mappings if item.enabled
         }
         self._registry = er.async_get(hass)
+        self.connections = Connections(self)
+        self._peer_live: set[str] = set()
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ede-history")
         self._lock = asyncio.Lock()
         self.configuration_lock = asyncio.Lock()
@@ -238,6 +259,22 @@ class Runtime:
         self._closed = False
         self._monitor: Assurance | None = None
         self._decisions: tuple[ShadowDecision, ...] = ()
+        smart_ac = next(
+            (
+                item
+                for item in self.document.domains
+                if item.identifier == SMART_AC_DOMAIN and item.enabled
+            ),
+            None,
+        )
+        self._smart_ac_config = (
+            parse_smart_ac(thaw_json(smart_ac.settings), self.document.logical_inputs)
+            if smart_ac is not None
+            else None
+        )
+        self._smart_ac_memory = SmartACMemory()
+        self._smart_ac_result: dict[str, object] | None = None
+
         self._trial: Trial | None = None
         self._recent: dict[str, tuple[SourceReport, Evidence]] = {}
         self._report_times: dict[str, datetime] = {}
@@ -267,12 +304,15 @@ class Runtime:
                 self.hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, self._on_stop),
             )
         )
+        await self.connections.restore_session()
         await self._cycle()
 
     @callback
     def _bind(self) -> None:
         sources: dict[str, list[str]] = defaultdict(list)
         for key, source in self._mappings.items():
+            if source.integration_domain in {"calculated", "ede_peer"}:
+                continue
             try:
                 entity_id, _ = binding(self._registry, source)
             except ConfigurationError:
@@ -370,6 +410,29 @@ class Runtime:
             if self._trial is not None and self._clock < self._trial.until:
                 self._trial.observe(key, report, evidence)
         self._clock = max(self._clock, at)
+        # Only the trusted peer transport projects virtual input reports. Never subscribe
+        # to or read a HA state with the reserved virtual identifier.
+        peer_readings = self.connections.accepted
+        for key, source in self._mappings.items():
+            if source.integration_domain != "ede_peer":
+                continue
+            accepted = peer_readings.get(source.entity_id)
+            if (
+                accepted is None
+                or accepted.valid_until <= self._clock
+                or accepted.reading.spec.data_type != source.data_type
+                or accepted.reading.spec.unit != source.source_unit
+            ):
+                if key in self._peer_live:
+                    monitor.sources.invalidate(key, self._clock)
+                    self._peer_live.discard(key)
+                    self._recent.pop(key, None)
+                continue
+            report = replace(accepted.source_report(), received_at=self._clock)
+            if monitor.report(key, report, evidence=Evidence.PROVIDER):
+                self._recent[key] = (report, Evidence.PROVIDER)
+                self._report_times[key] = accepted.received_at
+                self._peer_live.add(key)
         monitor.advance(self._clock)
         if self._trial is not None:
             if self._clock >= self._trial.until:
@@ -379,12 +442,24 @@ class Runtime:
         if self._clock >= self._next_cleanup:
             monitor.store.prune(self._clock)
             self._next_cleanup = self._clock + timedelta(hours=1)
+        if self._smart_ac_config is not None:
+            self._smart_ac_result = evaluate_smart_ac(
+                self._smart_ac_config,
+                monitor.result,
+                self._clock,
+                self.document.revision,
+                self.zone,
+                self._smart_ac_memory,
+            )
+
         outputs = {item.descriptor.unique_id: item for item in self.outputs}
         states = {
             desc.unique_id: project_assurance(
                 outputs[desc.unique_id], monitor, self._clock, self.zone
             )
             if desc.unique_id in outputs
+            else project_smart_ac(desc, self._smart_ac_result)
+            if desc.owner is Component.RULE_MANAGER
             else project_state(desc, monitor.result(desc.logical_input, desc.eligibility_profile))
             for desc in self.descriptors
         }
@@ -481,6 +556,7 @@ class Runtime:
         if self._closed:
             return
         self._closed = True
+        await self.connections.stop()
         self._cancel_timer()
         for remove in (*self._state_subscriptions, *self._subscriptions):
             remove()
@@ -500,6 +576,29 @@ class Runtime:
             finally:
                 self._monitor.close()
                 self._monitor = None
+
+    async def preview_shadow_rule(
+        self, rule: ShadowRule, revision: str, rules: tuple[ShadowRule, ...]
+    ) -> dict[str, object]:
+        """Evaluate a draft without processing reports or changing the live trace."""
+        async with self._lock:
+            if self._monitor is None or self._closed or self.error:
+                raise ValueError("Monitoring is unavailable")
+            return await self._job(partial(self._preview_shadow_rule, rule, revision, rules))
+
+    def _preview_shadow_rule(
+        self, rule: ShadowRule, revision: str, rules: tuple[ShadowRule, ...]
+    ) -> dict[str, object]:
+        monitor = self._monitor
+        assert monitor is not None
+        at = max(datetime.now(UTC), self._clock)
+        # Read the last complete observation snapshot. The evaluator independently
+        # rejects evidence expired at preview time; do not advance the live monitor.
+        peers = tuple(item for item in rules if item.output == rule.output)
+        decisions = evaluate_resolved(peers, monitor.result, at, revision)
+        selected = next(item.to_dict() for item in decisions if item.rule_id == rule.identifier)
+        selected["arbitration"] = arbitrate(decisions)[0].to_dict()
+        return selected
 
     async def status(self) -> dict[str, object]:
         async with self._lock:
@@ -526,9 +625,15 @@ class Runtime:
                 entity, identity = binding(registry, mapping)
             except ConfigurationError:
                 continue
-            registered = registry.async_get(mapping.registry_id or entity)
+            registered = (
+                None
+                if mapping.integration_domain == "ede_peer"
+                else registry.async_get(mapping.registry_id or entity)
+            )
             device = dr.async_get(self.hass).async_get(identity.device) if identity.device else None
-            current_state = self.hass.states.get(entity)
+            current_state = (
+                None if mapping.integration_domain == "ede_peer" else self.hass.states.get(entity)
+            )
             source.update(
                 {
                     "entity": entity,
@@ -566,6 +671,11 @@ class Runtime:
             identity = monitor.identities[key]
             latest = monitor.last_successful_observation(key)
             reported = self._report_times.get(key)
+            observation, _ = monitor.sources.report_evidence(key)
+            calculation = observation.calculation if observation is not None else None
+            if calculation is not None and observation is not None:
+                latest = observation.effective_timestamp
+                reported = observation.received_at
             sources.append(
                 {
                     "mapping": key,
@@ -580,8 +690,13 @@ class Runtime:
                     "last_reported": reported.isoformat() if reported else None,
                     "last_poll_attempt": None,
                     "last_successful_poll": None,
-                    "last_error": None,
-                    "evidence": self._recent[key][1].value
+                    "last_error": monitor.sources.calculation_reason(key)
+                    if mapping.integration_domain == "calculated"
+                    else None,
+                    **({"calculation": calculation.to_dict()} if calculation else {}),
+                    "evidence": "calculated"
+                    if calculation
+                    else self._recent[key][1].value
                     if key in self._recent
                     else Evidence.INSUFFICIENT.value,
                     "reliability": {
@@ -596,6 +711,12 @@ class Runtime:
             "revision": self.document.revision,
             "through": at.isoformat(),
             "shadow_decisions": [result.to_dict() for result in self._decisions],
+            "output_arbitrations": [result.to_dict() for result in arbitrate(self._decisions)],
+            **(
+                {"smart_ac": self._smart_ac_result}
+                if getattr(self, "_smart_ac_result", None) is not None
+                else {}
+            ),
             "sources": sources,
             "inputs": [
                 {
@@ -607,6 +728,12 @@ class Runtime:
                     "quality": resolved.quality.value,
                     "reason": resolved.reason.value,
                     "sources": [asdict(source) for source in resolved.sources],
+                    **(
+                        {"calculation": resolved.observation.calculation.to_dict()}
+                        if resolved.observation is not None
+                        and resolved.observation.calculation is not None
+                        else {}
+                    ),
                     "history": {
                         period.value: asdict(
                             monitor.health.summary(
@@ -724,10 +851,37 @@ class Runtime:
             item for item in document.logical_inputs if item.identifier == mapping.logical_input_id
         )
         entity, _ = binding(self._registry, mapping)
-        state = self.hass.states.get(entity)
+        if mapping.integration_domain == "calculated":
+            return {
+                "entity_id": entity,
+                "value": None,
+                "issue": None,
+                "status": "calculated_after_activation",
+                "last_reported": None,
+                "cached_preview": True,
+            }
         instant = datetime.now(UTC)
+        state = None if mapping.integration_domain == "ede_peer" else self.hass.states.get(entity)
         try:
-            report, _ = state_report(mapping, state, instant)
+            if mapping.integration_domain == "ede_peer":
+                accepted = self.connections.accepted.get(entity)
+                if (
+                    accepted is None
+                    or accepted.valid_until <= instant
+                    or accepted.reading.spec.data_type != mapping.data_type
+                    or accepted.reading.spec.unit != mapping.source_unit
+                ):
+                    return {
+                        "entity_id": entity,
+                        "value": None,
+                        "issue": None,
+                        "status": "peer_withheld",
+                        "last_reported": None,
+                        "cached_preview": True,
+                    }
+                report = replace(accepted.source_report(), received_at=instant)
+            else:
+                report, _ = state_report(mapping, state, instant)
             observation, issue = normalize_report(report, mapping, contract)
         except ContractError:
             return {"issue": "invalid_observation", "entity_id": entity}
@@ -736,7 +890,9 @@ class Runtime:
             "value": observation.normalized_value,
             "issue": issue.value if issue else None,
             "status": observation.status.value,
-            "last_reported": state.last_reported.isoformat() if state else None,
+            "last_reported": state.last_reported.isoformat()
+            if state
+            else (report.observed_at.isoformat() if report.observed_at else None),
             "cached_preview": True,
         }
 

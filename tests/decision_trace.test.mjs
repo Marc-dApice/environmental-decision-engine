@@ -124,3 +124,17 @@ test("rule evidence is scoped to the selected output and matching revision", () 
   assert.equal(model.decisions.length, 1);
   assert.equal(model.decisions[0].id, "current");
 });
+
+test("arbitration evidence is selected only for the matching output and revision", () => {
+  const arbitration = {schema_version: 1, mode: "shadow", action_sent: false,
+    revision: "test", output: output.logical_input, evaluated_at: "2026-01-01T00:00:00Z",
+    outcome: "withhold", reason: "priority_conflict", blocking_rules: ["safety", "comfort"]};
+  const model = panel.outputTrace({...status, output_arbitrations: [
+    {...arbitration, revision: "old"}, {...arbitration, output: "other.output"},
+    {...arbitration, action_sent: true}, arbitration,
+  ]}, document, output);
+  assert.equal(model.arbitration.reason, "priority_conflict");
+  assert.deepEqual(model.arbitration.blocking_rules, ["safety", "comfort"]);
+  assert.equal(panel.outputTrace({...status, output_arbitrations: [{...arbitration, revision: "old"}]},
+    document, output).arbitration, undefined);
+});

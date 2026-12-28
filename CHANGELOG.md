@@ -1,5 +1,57 @@
 # Changelog
 
+## 0.1.0-alpha.17 (EDE Connections LAN pilot)
+
+- Read-only, opt-in LAN peer exchange with independent receiver identity, per-peer allowlists, pinned TLS and registered-input specifications.
+- Admin-only EDE Connections page for pairing, sharing and review of incoming inputs. Imported inputs never subscribe to spoofable HA state IDs; stale or revoked readings are withheld.
+- Connections require explicit activation after a cold Home Assistant restart. Mapped-entity export, internet connectivity and remote management are not included.
+- All earlier shadow-rule and calculated-input changes remain observation-only.
+
+## 0.1.0-alpha.16 (Smart AC shadow model)
+
+- Opt-in Smart AC domain with separate core variance and per-zone offset bounds; occupancy, manual override, day/night priority, door state, and extreme-temperature mode.
+- Demand-window forecast widens variance first, then eases the setpoint, and stops before the reserve plus compressor-rundown buffer. Unknown evidence withholds; no new starts during the demand window.
+- Native range entities and Decision Trace show the same immutable resolved snapshot. All outputs are advisory; no device actions.
+- Exact isolated package: 304 Python tests, 21 interface checks, 93.97% branch coverage; browser and native HA acceptance passed.
+
+## 0.1.0-alpha.15 (local rule arbitration candidate)
+
+- Optional rule priority (1 highest, 1000 lowest; legacy default 100).
+- Final shadow recommendation per output; higher priority unresolved evidence and equal-priority conflicts withhold. Non-applicable rules are skipped.
+- Rule Manager previews and Decision Trace expose selected, blocking, suppressed and not-applicable rules from one immutable snapshot. No physical action or published input value is changed.
+
+## 0.1.0-alpha.13 (local shadow-rule editing candidate)
+
+- Select and edit a saved shadow rule without changing its ID or other rules.
+- Preserve clause identities and require a fresh, exact preview before saving the replacement.
+- Discard drafts without altering the active revision; reject stale revisions and unknown edit targets.
+- Prevent a late navigation refresh from discarding a newly opened input registration form.
+- No device dispatch or physical control.
+
+## 0.1.0-alpha.12 (sandbox candidate)
+
+- Replace the top tab strip with a tiered, responsive side navigation, keeping every existing view.
+- Add a Summary dashboard with drill-downs for incidents, shadow rules, configured/available redundancy and 24/48-hour entity check-in age. Missing report timestamps remain unknown.
+- No configuration schema, mapping identity, monitoring or device-action changes.
+
+## 0.1.0-alpha.11 (sandbox candidate)
+
+- Add a native Rule Manager for creating, previewing and explicitly saving typed shadow rules.
+- Show the decision, consulted readings and ordered clause evidence before saving.
+- Reject stale base revisions, invalid types and mismatched confirmation; persist rules across restart.
+- No device actions or changes to mapped output values.
+
+## 0.1.0-alpha.10 (sandbox candidate)
+
+- Show the friendly name followed by the complete registered input ID in the mapping picker.
+- Numeric attributes can override the suggested source unit at registration, without changing the raw reading, sibling registrations, or existing mappings. The existing conversion behaviour is unchanged; calculated inputs remain separate.
+
+## 0.1.0-alpha.9 (sandbox candidate)
+
+- Show readable registered-input labels and keep stable IDs in source details.
+- Detect units from numeric states and known climate attribute metadata; retain saved legacy units where they agree.
+- Keep source and output units separate. Absolute temperatures support conversion; temperature steps retain their source unit.
+
 All notable changes will be documented here. Versions follow Semantic Versioning while Home
 Assistant compatibility is documented separately.
 
@@ -87,3 +139,33 @@ Assistant compatibility is documented separately.
 - Native observation-only sensors, a config flow and status panel, a serial SQLite worker,
   staged v1 settings, local incident events, diagnostics and isolated fault trials.
 
+
+## Alpha.14 - reusable calculated inputs (isolated candidate)
+
+- Inputs now supports Add calculated input. A calculation is a reusable internal
+  reading, not a Home Assistant input entity or command. Register it once and
+  select it in multiple Input mappings as primary or backup. Do not map an EDE
+  published output back as a raw source.
+- Four bounded recipes: battery runtime to reserve (hours, steady positive
+  battery discharge), available PV surplus (watts, max(0, generation - load),
+  not actual export or guaranteed EV charging power), single-phase RMS apparent
+  power (VA, not real watts), and verified linear illuminance calibration (lux).
+- A new numeric output may explicitly declare a measurement quantity in the
+  mapping editor. Existing declarations and entity identities are unchanged.
+  A calculated mapping must have matching quantity, exact canonical unit and
+  explicit measurement scope. A shared-unit or similar-name match is not proof.
+- Each recipe takes named logical readings, explicit timestamp skew tolerance
+  and bounded recipe-specific parameters. No executable expression or arbitrary
+  code is accepted. Missing, stale, conflicting, invalid or misaligned evidence
+  withholds the result. A valid zero is distinct from absence. Zero or negative
+  battery discharge is undefined rather than infinite or zero runtime.
+- Calculation evidence includes source identity, raw and normalized values,
+  provider observation time when available, receipt/effective time, inherited
+  expiry, calculation time, recipe parameters and configuration revision. The
+  oldest component timestamp and earliest eligibility expiry constrain the
+  calculated result; clock ticks never refresh source evidence. Measured and
+  calculated readings are eligible alternatives, not automatically independent
+  physical backups. No device delivery credit is manufactured.
+- This is a sandbox candidate; existing shared sandbox and production are not
+  changed by this implementation. Explicit owner rollout approval and
+  verified backup/rollback are required before replacing the shared build.

@@ -5,13 +5,13 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
 
 from custom_components.ede.core.assurance import Assurance
-from custom_components.ede.core.configuration import load_configuration
+from custom_components.ede.core.configuration import load_configuration, shadow_rule_document
 from custom_components.ede.core.errors import ConfigurationError
 from custom_components.ede.core.history import SQLiteHistory
 from custom_components.ede.core.normalization import SourceReport
@@ -247,3 +247,50 @@ def test_admin_runtime_status_returns_shadow_only_snapshot() -> None:
         assert newer.outcome is Outcome.WITHHOLD
     finally:
         storage.close()
+
+
+def test_explicit_replacement_preserves_other_rules_inputs_and_clause_identity() -> None:
+    raw = document()
+    raw["rules"] += [{**raw["rules"][0], "id": "another_rule"}]
+    current = load_configuration(raw)
+    before = current.to_dict()
+    rule = current.rules[0].to_dict()
+    clauses = list(reversed(cast(list[dict[str, object]], rule["clauses"])))
+    replacement = {**rule, "clauses": clauses}
+    candidate = load_configuration(
+        shadow_rule_document(current, replacement, edit_rule_id="demo_review")
+    )
+    assert current.to_dict() == before
+    assert candidate.rules[1] == current.rules[1]
+    assert candidate.rules[0].identifier == current.rules[0].identifier
+    assert candidate.rules[0].clauses == tuple(reversed(current.rules[0].clauses))
+    assert {k: v for k, v in candidate.to_dict().items() if k != "rules"} == {
+        k: v for k, v in before.items() if k != "rules"
+    }
+
+
+def test_explicit_edit_cannot_append_or_rename_a_rule() -> None:
+    current = load_configuration(document())
+    rule = current.rules[0].to_dict()
+    with pytest.raises(ConfigurationError, match="cannot be changed"):
+        shadow_rule_document(current, {**rule, "id": "renamed"}, edit_rule_id="demo_review")
+    with pytest.raises(ConfigurationError, match="no longer exists"):
+        shadow_rule_document(current, {**rule, "id": "missing"}, edit_rule_id="missing")
+    with pytest.raises(ConfigurationError, match="duplicate rule"):
+        load_configuration(shadow_rule_document(current, rule))
+
+
+def test_edit_at_rule_limit_and_reject_invalid_replacement() -> None:
+    raw = document()
+    raw["rules"] *= 16
+    raw["rules"] = [{**rule, "id": f"rule_{index}"} for index, rule in enumerate(raw["rules"])]
+    current = load_configuration(raw)
+    rule = current.rules[8].to_dict()
+    edited = load_configuration(shadow_rule_document(current, rule, edit_rule_id="rule_8"))
+    assert edited.rules == current.rules
+    with pytest.raises(ConfigurationError, match="at most 16"):
+        load_configuration(shadow_rule_document(current, {**rule, "id": "extra"}))
+    with pytest.raises(ConfigurationError, match="only explicit shadow"):
+        load_configuration(
+            shadow_rule_document(current, {**rule, "mode": "active"}, edit_rule_id="rule_8")
+        )

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 
+from .calculations import CalculationEvidence
 from .contracts import ScalarValue
 from .errors import ContractError
 from .identifiers import validate_dotted_identifier
@@ -62,6 +63,7 @@ class Observation:
     quality: QualityClassification
     provenance: ObservationProvenance
     evidence_confidence: float
+    calculation: CalculationEvidence | None = None
 
     def __post_init__(self) -> None:
         validate_dotted_identifier(self.logical_input_id, field="logical input identifier")

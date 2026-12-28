@@ -104,6 +104,16 @@ def expand_registered_inputs(document: Mapping[str, object]) -> dict[str, object
                 raise ConfigurationError(f"{path}.{field}", "must be a nonempty string")
         validate_domain(cast(str, entry["integration_domain"]), field="integration domain")
         validate_entity_id(cast(str, entry["entity_id"]))
+        if (
+            entry["integration_domain"] == "ede_peer"
+            or str(entry["entity_id"]).startswith("ede_peer.")
+        ) and (
+            entry["integration_domain"] != "ede_peer"
+            or not re.fullmatch(r"ede_input\.peer_[0-9a-f]{64}", identifier)
+            or entry["entity_id"] != "ede_peer." + identifier.split(".", 1)[1]
+            or any(entry.get(field) is not None for field in BINDING_FIELDS[2:])
+        ):
+            raise ConfigurationError(path, "invalid reserved peer binding")
         registry[identifier] = entry
 
     mappings = _entries(result.get("source_mappings", []), "$.source_mappings")

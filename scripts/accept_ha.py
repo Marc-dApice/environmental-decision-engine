@@ -9,6 +9,7 @@ import socket
 import sys
 import tempfile
 import zipfile
+from collections.abc import Awaitable, Callable
 from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -307,7 +308,7 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
             assert (await ws.receive_json())["type"] == "auth_ok"
             request_id = 0
 
-            async def call(operation: str, **fields: Any) -> Any:
+            async def call(operation: str, *, reject: str = "", **fields: Any) -> Any:
                 nonlocal request_id
                 request_id += 1
                 await ws.send_json(
@@ -321,7 +322,13 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
                 )
                 async with asyncio.timeout(15):
                     response = await ws.receive_json()
-                assert response["id"] == request_id and response["success"], response
+                assert response["id"] == request_id, response
+                if reject:
+                    assert not response["success"] and reject in response["error"]["message"], (
+                        response
+                    )
+                    return None
+                assert response["success"], response
                 return response["result"]
 
             payload = document()
@@ -502,7 +509,161 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
             assert lost["evidence"][0]["observation_id"] is None
             assert lost["action_sent"] is False
             print("Verified shadow evaluation withholds when every source is lost", flush=True)
+            # Recovery requires distinct fresh reports, even when the readings agree.
+            source(BACKUP, "20")
+            await asyncio.sleep(0.2)
+            source(BACKUP, "20")
+            await wait_for(
+                lambda: active() == "source.backup", "fresh fallback after complete source loss"
+            )
+            await entry.runtime_data._cycle()
+            recovered = (await call("status"))["shadow_decisions"][0]
+            assert recovered["outcome"] == "recommend"
+            assert recovered["revision"] == lost["revision"] == preview["revision"]
+            assert recovered["evidence"][0]["mapping_id"] == "source.backup"
+            assert recovered["evidence"][0]["observation_id"]
+            assert recovered["evaluated_at"] > lost["evaluated_at"]
+            assert recovered["action_sent"] is False
+            assert hass.services.async_services().get("ede", {}) == {}
+            print("Verified fresh evidence restores the shadow recommendation only", flush=True)
             await verify_recorder(hass, started)
+            if browser:
+                rule = {
+                    "id": "manager_rule",
+                    "mode": "shadow",
+                    "output": "custom.canopy",
+                    "required_inputs": ["custom.canopy"],
+                    "clauses": [
+                        {
+                            "id": "first",
+                            "outcome": "decline",
+                            "when": [{"input": "custom.canopy", "op": "gt", "value": 1}],
+                        }
+                    ],
+                }
+                base = preview["revision"]
+                await call("preview_shadow_rule", rule=rule, base_revision="old", reject="Refresh")
+                invalid = {
+                    **rule,
+                    "clauses": [
+                        {
+                            "id": "first",
+                            "outcome": "decline",
+                            "when": [{"input": "custom.canopy", "op": "gt", "value": "wrong type"}],
+                        }
+                    ],
+                }
+                await call(
+                    "preview_shadow_rule", rule=invalid, base_revision=base, reject="finite number"
+                )
+                draft_result = await call("preview_shadow_rule", rule=rule, base_revision=base)
+                assert draft_result["decision"]["outcome"] == "decline"
+                assert draft_result["decision"]["action_sent"] is False
+                assert (await call("status"))["shadow_decisions"][0]["id"] == "review_canopy"
+                await call(
+                    "save_shadow_rule",
+                    rule=rule,
+                    base_revision=base,
+                    confirmation="wrong",
+                    reject="Preview this exact rule",
+                )
+                before = (await call("export"))["document"]
+                assert before["revision"] == base
+
+                async def set_rule_source(available: bool) -> None:
+                    hass.states.async_set(
+                        BACKUP,
+                        "20" if available else "unavailable",
+                        {"unit_of_measurement": "\u00b0C"},
+                    )
+                    if available:
+                        await asyncio.sleep(0.2)
+                        source(BACKUP, "20")
+                    await wait_for(
+                        lambda: active() == ("source.backup" if available else None),
+                        "rule-test source availability",
+                    )
+                    await entry.runtime_data._cycle()
+
+                await rule_manager_browser(
+                    endpoint, port, token, entry.entry_id, owner.id, set_rule_source
+                )
+                saved = (await call("export"))["document"]
+                assert [item["id"] for item in saved["rules"]] == ["review_canopy", "manager_rule"]
+                assert saved["revision"] != base
+                assert saved["source_mappings"] == before["source_mappings"]
+                if json.loads(
+                    (config / "custom_components/ede/manifest.json").read_text(encoding="utf-8")
+                )["version"] in ("0.1.0-alpha.15", "0.1.0-alpha.16", "0.1.0-alpha.17"):
+                    updated = saved["rules"][1]
+                    assert updated["clauses"][0]["when"][0]["value"] == 999
+                    assert updated["priority"] == 10
+                    assert [clause["id"] for clause in updated["clauses"]] == [
+                        "clause_1",
+                        "clause_2",
+                    ]
+                    assert saved["rules"][0] == before["rules"][0]
+                    stale_edit = await call(
+                        "preview_shadow_rule",
+                        rule=updated,
+                        edit_rule_id="manager_rule",
+                        base_revision=saved["revision"],
+                    )
+                    assert stale_edit["decision"]["id"] == "manager_rule"
+                    assert stale_edit["decision"]["outcome"] == "decline"
+                    await call(
+                        "preview_shadow_rule",
+                        rule={**updated, "id": "other"},
+                        edit_rule_id="manager_rule",
+                        base_revision=saved["revision"],
+                        reject="cannot be changed",
+                    )
+                    await call(
+                        "preview_shadow_rule",
+                        rule={**updated, "id": "missing"},
+                        edit_rule_id="missing",
+                        base_revision=saved["revision"],
+                        reject="no longer exists",
+                    )
+                    await call(
+                        "save_shadow_rule",
+                        rule=updated,
+                        edit_rule_id="manager_rule",
+                        base_revision=base,
+                        confirmation=stale_edit["confirmation"],
+                        reject="Refresh",
+                    )
+                    altered = json.loads(json.dumps(updated))
+                    altered["clauses"][0]["when"][0]["value"] = 1000
+                    await call(
+                        "save_shadow_rule",
+                        rule=altered,
+                        edit_rule_id="manager_rule",
+                        base_revision=saved["revision"],
+                        confirmation=stale_edit["confirmation"],
+                        reject="Preview this exact rule",
+                    )
+                    await call(
+                        "save_shadow_rule",
+                        rule={**updated, "output": "invalid"},
+                        edit_rule_id="manager_rule",
+                        base_revision=saved["revision"],
+                        confirmation=stale_edit["confirmation"],
+                        reject="unknown",
+                    )
+                    assert (await call("export"))["document"] == saved
+                await call(
+                    "save_shadow_rule",
+                    rule=rule,
+                    base_revision=base,
+                    confirmation=draft_result["confirmation"],
+                    reject="Refresh",
+                )
+                assert hass.services.async_services().get("ede", {}) == {}
+                print(
+                    "Verified Rule Manager save, conflict checks, and no device commands",
+                    flush=True,
+                )
     return entry.entry_id, entry.runtime_data.path
 
 
@@ -686,8 +847,8 @@ async def browser_add_backup(
         )
         assert weather["entity_attribute"] == "temperature"
         assert weather["display_name"] == "Local BOM test", weather
-        await page.goto(f"{url}/ede-{entry_id.lower()}")
-        await page.get_by_role("button", name="Inputs", exact=True).click()
+        await page.get_by_role("cell", name="Local BOM test", exact=True).wait_for(timeout=15000)
+        await page.reload()
         await page.get_by_role("cell", name="Local BOM test", exact=True).wait_for(timeout=15000)
         await page.get_by_role("button", name="Input mappings", exact=True).click()
         await page.get_by_role("heading", name="Add a backup source").wait_for(timeout=15000)
@@ -718,15 +879,30 @@ async def browser_add_backup(
         )
         await page.get_by_role("button", name="Input mappings", exact=True).click()
         await page.get_by_text("Backup source 1", exact=False).wait_for(timeout=15000)
-        await page.get_by_role("button", name="New mapped input", exact=True).click()
+        await page.get_by_role("button", name="New mapped output", exact=True).click()
         form = page.locator(".new-mapping")
         await form.get_by_label("Registered input", exact=True).select_option(weather["identifier"])
-        await form.get_by_label("Mapped input name", exact=True).fill("Outdoor probe")
-        await form.get_by_label("Mapped input ID", exact=True).fill("outdoor_probe")
+        await form.get_by_label("Output name", exact=True).fill("Outdoor probe")
+        output_id = form.get_by_label("Output ID", exact=True)
+        assert await output_id.input_value() == "outdoor_probe"
+        await output_id.fill("ede_input.outdoor_probe")
         await form.get_by_label("Measurement scope", exact=True).fill("synthetic local outdoors")
         await form.get_by_label("I verified this source measures the same input and scope").check()
-        await form.get_by_role("button", name="Preview mapped input").click()
-        await form.get_by_role("button", name="Save mapped input").click()
+        await form.get_by_role("button", name="Preview mapped output").click()
+        await form.get_by_text("ede_input. is for registered inputs.", exact=False).first.wait_for()
+        assert (
+            await form.get_by_label("Registered input", exact=True).input_value()
+            == (weather["identifier"])
+        )
+        assert not await form.get_by_role("button", name="Save mapped output").count()
+        await output_id.fill("outdoor_probe")
+        await form.get_by_role("button", name="Preview mapped output").click()
+        await (
+            form.locator(".sensor-preview")
+            .filter(has_text="sensor.ede_sm_outdoor_probe")
+            .wait_for()
+        )
+        await form.get_by_role("button", name="Save mapped output").click()
         await wait_for(
             lambda: (
                 (entry := hass.config_entries.async_get_entry(entry_id)) is not None
@@ -771,13 +947,13 @@ async def browser_add_backup(
         for count, label, target in ((4, "AC mode", "hvac_mode"), (5, "Fan mode", "fan_mode")):
             await page.goto(f"{url}/ede-{entry_id.lower()}")
             await page.get_by_role("button", name="Input mappings", exact=True).click()
-            await page.get_by_role("button", name="New mapped input", exact=True).click()
+            await page.get_by_role("button", name="New mapped output", exact=True).click()
             form = page.locator(".new-mapping")
             await form.get_by_label("Registered input", exact=True).select_option(
                 registered[label]["identifier"]
             )
-            await form.get_by_label("Mapped input name", exact=True).fill(label)
-            await form.get_by_label("Mapped input ID", exact=True).fill(target)
+            await form.get_by_label("Output name", exact=True).fill(label)
+            await form.get_by_label("Output ID", exact=True).fill(target)
             await form.get_by_label("Measurement scope", exact=True).fill(
                 "synthetic air conditioner"
             )
@@ -785,8 +961,8 @@ async def browser_add_backup(
             await form.get_by_label(
                 "I verified this source measures the same input and scope"
             ).check()
-            await form.get_by_role("button", name="Preview mapped input").click()
-            await form.get_by_role("button", name="Save mapped input").click()
+            await form.get_by_role("button", name="Preview mapped output").click()
+            await form.get_by_role("button", name="Save mapped output").click()
             await wait_for(
                 lambda count=count: (
                     (entry := hass.config_entries.async_get_entry(entry_id)) is not None
@@ -813,6 +989,86 @@ async def browser_add_backup(
         )
         print(
             "Verified independent categorical HVAC state and fan attribute in Chromium", flush=True
+        )
+
+        for index, (raw_id, name, value, attrs, output_id, changed) in enumerate(
+            (
+                (
+                    "sensor.synthetic_damper",
+                    "Test damper",
+                    "35",
+                    {"unit_of_measurement": "%"},
+                    "sensor.ede_sm_test_damper",
+                    "0",
+                ),
+                (
+                    "switch.synthetic_zone",
+                    "Test zone",
+                    "on",
+                    {},
+                    "binary_sensor.ede_sm_test_zone",
+                    "off",
+                ),
+            ),
+            start=5,
+        ):
+            hass.states.async_set(raw_id, value, attrs)
+            await page.get_by_role("button", name="Inputs", exact=True).click()
+            await page.get_by_role("button", name="Add Input", exact=True).click()
+            await page.get_by_label("Input name", exact=True).fill(name)
+            await page.get_by_label("Search home assistant reading", exact=True).fill(raw_id)
+            await page.get_by_label("Home Assistant reading", exact=True).select_option(raw_id)
+            await page.get_by_role("button", name="Preview registration", exact=True).click()
+            await page.get_by_role("button", name="Register input", exact=True).click()
+            await page.get_by_role("cell", name=name, exact=True).wait_for()
+            await page.get_by_role("button", name="Input mappings", exact=True).click()
+            await page.get_by_role("button", name="New mapped output", exact=True).click()
+            form = page.locator(".new-mapping")
+            await form.get_by_label("Filter by name, entity ID or attribute").fill(raw_id)
+            source = form.get_by_label("Registered input", exact=True)
+            assert await source.locator("option").count() == 2
+            await source.select_option(index=1)
+            await form.get_by_label("Output name", exact=True).fill(name)
+            await form.get_by_label("Measurement scope", exact=True).fill("synthetic zone")
+            await form.get_by_label("Distinct observations before recovery").fill("1")
+            await form.get_by_label(
+                "I verified this source measures the same input and scope"
+            ).check()
+            if raw_id.startswith("switch"):
+                assert not await form.get_by_label("Output unit", exact=True).is_visible()
+                assert not await form.get_by_label("Source unit", exact=True).is_visible()
+            await form.get_by_role("button", name="Preview mapped output").click()
+            await form.get_by_text("Home Assistant entity ID: " + output_id, exact=True).wait_for()
+            await form.locator('.mapping-wire[data-validation="good"]').wait_for()
+            await form.locator(".mapping-value").last.get_by_text(value, exact=True).wait_for()
+            # A changed source refreshes the draft without saving or losing its output ID.
+            hass.states.async_set(raw_id, changed, attrs)
+            await form.locator(".mapping-value").last.get_by_text(changed, exact=True).wait_for()
+            assert hass.states.get(output_id) is None
+            if raw_id.startswith("switch"):
+                await page.set_viewport_size({"width": 390, "height": 844})
+                layout = form.locator(".mapping-layout")
+                assert await layout.evaluate("(e) => e.scrollWidth <= e.clientWidth + 1")
+            await form.get_by_role("button", name="Save mapped output").click()
+            await wait_for(
+                lambda index=index: (
+                    (entry := hass.config_entries.async_get_entry(entry_id)) is not None
+                    and entry.state.value == "loaded"
+                    and len(entry.options["document"]["source_mappings"]) == index + 1
+                ),
+                f"{name} saved through the mapping editor",
+            )
+            hass.states.async_set(raw_id, value, {**attrs, "test_report": True})
+            await wait_for(
+                lambda eid=output_id, state=value: (
+                    (actual := hass.states.get(eid)) is not None
+                    and (actual.state == state or (state == "35" and actual.state == "35.0"))
+                ),
+                f"{name} published",
+            )
+        print(
+            "Verified numeric and on/off preview, live refresh, save and mobile layout",
+            flush=True,
         )
 
         await context.close()
@@ -955,6 +1211,183 @@ async def render(
         await browser.close()
 
 
+async def rule_manager_browser(
+    url: str,
+    port: int,
+    token: str,
+    entry_id: str,
+    user_id: str,
+    set_source: Callable[[bool], Awaitable[None]],
+) -> None:
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch()
+        context = await browser.new_context(viewport={"width": 390, "height": 844})
+        await context.route(
+            "**/*",
+            lambda route: route.continue_()
+            if route.request.url.startswith(f"http://127.0.0.1:{port}/")
+            else route.abort(),
+        )
+        await context.add_init_script(f"""
+          localStorage.setItem("hassTokens", JSON.stringify({{
+            hassUrl: {json.dumps(url)}, access_token: {json.dumps(token)}, refresh_token: "unused",
+            clientId: {json.dumps(url + "/")}, expires: Date.now() + 3600000,
+            token_type: "Bearer", expires_in: 3600
+          }}));
+          localStorage.setItem("selectedUser", {json.dumps(user_id)});
+        """)
+        page = await context.new_page()
+        await page.goto(f"{url}/ede-{entry_id.lower()}")
+        await page.get_by_role("button", name="Rule Manager", exact=True).click()
+        form = page.locator(".rule-editor")
+        await form.get_by_label("Rule ID", exact=False).fill("manager_rule")
+        await form.get_by_label("Published output").select_option("custom.canopy")
+        await form.get_by_role("checkbox", name=re.compile("custom.canopy")).check()
+        priority = form.get_by_label("Rule priority", exact=False)
+        arbitration = await priority.count() == 1
+        if arbitration:
+            assert await priority.input_value() == "100"
+            await priority.fill("10")
+
+        preview_rule = form.get_by_role("button", name="Preview shadow rule")
+        save_rule = form.get_by_role("button", name="Save shadow rule")
+        assert await save_rule.is_disabled()
+        for number in (1, 2):
+            if number == 2:
+                await form.get_by_role("button", name="Add clause", exact=True).click()
+            await form.get_by_label(f"Input for clause {number}, condition 1").select_option(
+                "custom.canopy"
+            )
+            await form.get_by_label(f"Comparison for clause {number}, condition 1").select_option(
+                "gt"
+            )
+            await form.get_by_label(f"Value for clause {number}, condition 1", exact=False).fill(
+                "1"
+            )
+        await form.get_by_label("Outcome for clause 2").select_option("recommend")
+        await set_source(False)
+        await preview_rule.click()
+        await form.get_by_role("heading", name="Preview: Withhold").wait_for()
+        await set_source(True)
+        await preview_rule.click()
+        await form.get_by_role("heading", name="Preview: Decline").wait_for()
+        if arbitration:
+            await form.get_by_role(
+                "heading", name="Final recommendation for this draft: decline", exact=True
+            ).wait_for()
+            await form.get_by_text("Suppressed by priority: review_canopy", exact=True).wait_for()
+
+        await form.get_by_text("Not evaluated", exact=True).wait_for()
+        await form.get_by_role("button", name="Move up clause 2", exact=True).click()
+        assert await save_rule.is_disabled()
+        await preview_rule.click()
+        await form.get_by_role("heading", name="Preview: Recommend").wait_for()
+        assert await form.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+        await save_rule.click()
+        await page.get_by_text("manager_rule \u2022 custom.canopy", exact=True).wait_for()
+        if await page.get_by_role("button", name="Edit manager_rule", exact=True).count():
+            edit = page.get_by_role("button", name="Edit manager_rule", exact=True)
+            await edit.click()
+            await set_source(True)
+            assert (
+                await form.get_by_label("Rule ID", exact=False).get_attribute("readonly")
+                is not None
+            )
+            first_value = form.get_by_label("Value for clause 1, condition 1", exact=False)
+            assert await first_value.input_value() == "1"
+            await first_value.fill("999")
+            assert await save_rule.is_disabled()
+            await preview_rule.click()
+            await form.get_by_role("heading", name="Preview: Decline").wait_for()
+            if arbitration:
+                assert await priority.input_value() == "10"
+                await priority.fill("100")
+                assert await save_rule.is_disabled()
+                await preview_rule.click()
+                await form.get_by_role(
+                    "heading", name="Final recommendation for this draft: withhold", exact=True
+                ).wait_for()
+                await form.get_by_text(
+                    "Conflicting outcomes at the same priority; withheld", exact=True
+                ).wait_for()
+
+            await page.get_by_role("button", name="Discard draft", exact=True).click()
+            await edit.click()
+            assert await first_value.input_value() == "1"
+            await first_value.fill("999")
+            await preview_rule.click()
+            await form.get_by_role("heading", name="Preview: Decline").wait_for()
+            await save_rule.click()
+            await page.get_by_text("Shadow rule updated.", exact=False).wait_for()
+            await set_source(True)
+            await edit.click()
+            assert await first_value.input_value() == "999"
+            await page.get_by_role("button", name="Discard draft", exact=True).click()
+            print("Verified edit, read-only ID, preview, discard, save and reopen", flush=True)
+        await page.get_by_role("button", name="Decision trace", exact=True).click()
+        await page.get_by_role("combobox", name="Output").select_option("custom.canopy")
+        await page.locator(".trace-diagram").get_by_text("manager_rule:", exact=False).wait_for()
+        if arbitration:
+            await (
+                page.locator(".trace-diagram")
+                .get_by_role("heading", name="Final shadow recommendation:", exact=False)
+                .wait_for()
+            )
+
+        await page.get_by_role("button", name="Summary", exact=True).click()
+        summary = page.locator(".summary-grid")
+        await summary.wait_for()
+        nav = page.get_by_role("navigation", name="EDE views")
+        sections = {
+            "Inputs": [
+                "Inputs",
+                "Input mappings",
+                "Source health",
+                "Reliability history",
+                "Active fallback sources",
+            ],
+            "Rules": ["Rule Manager", "Fault simulation"],
+            "Outputs": ["Resolved entities", "Decision trace"],
+            "Settings": ["Settings", "EDE Connections", "Incidents", "Diagnostics"],
+        }
+        for heading, views in sections.items():
+            region = nav.locator(f'section[aria-label="{heading}"]')
+            for view in views:
+                assert await region.get_by_role("button", name=view, exact=True).count() == 1
+        await page.get_by_role("button", name="EDE Connections", exact=True).click()
+        await page.get_by_role("button", name="Create this EDE identity", exact=True).wait_for()
+        assert await page.locator(".panel-layout").evaluate(
+            "el => el.scrollWidth <= el.clientWidth + 1"
+        )
+        await page.get_by_role("button", name="Summary", exact=True).click()
+        await summary.locator(".summary-card").first.wait_for()
+        assert await summary.locator(".summary-card").count() == 7
+        card = summary.locator('[data-key="rules"]')
+        await card.click()
+        details = page.locator(".summary-detail")
+        await details.get_by_text("manager_rule", exact=True).wait_for()
+        assert await card.get_attribute("aria-expanded") == "true"
+        await summary.locator('[data-key="stale24"]').click()
+        await details.get_by_role("heading", name=re.compile("No check-in")).wait_for()
+        assert await card.get_attribute("aria-expanded") == "false"
+        await page.get_by_role("button", name="Sections", exact=True).click()
+        assert not await nav.is_visible()
+        await page.get_by_role("button", name="Sections", exact=True).click()
+        assert await nav.is_visible()
+        assert await summary.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+        await page.set_viewport_size({"width": 1440, "height": 900})
+        assert await nav.is_visible()
+        assert await nav.evaluate("el => getComputedStyle(el).position === 'sticky'")
+        assert await page.locator(".panel-layout").evaluate(
+            "el => el.scrollWidth <= el.clientWidth + 1"
+        )
+        print(
+            "Verified hierarchical desktop sidebar, mobile toggle and Summary drill-down",
+            flush=True,
+        )
+        await browser.close()
+
+
 async def main(archive: Path, browser: bool) -> None:
     print(f"Home Assistant Core {__version__}", flush=True)
     with tempfile.TemporaryDirectory(prefix="ede-accept-") as temp, ExitStack() as cleanup:
@@ -1001,6 +1434,17 @@ async def main(archive: Path, browser: bool) -> None:
         try:
             entry = restarted.config_entries.async_get_entry(entry_id)
             assert entry is not None and entry.state.value == "loaded"
+            if browser:
+                saved_rule = next(
+                    rule
+                    for rule in entry.runtime_data.document.rules
+                    if rule.identifier == "manager_rule"
+                )
+                if json.loads(
+                    (config / "custom_components/ede/manifest.json").read_text(encoding="utf-8")
+                )["version"] in ("0.1.0-alpha.15", "0.1.0-alpha.16", "0.1.0-alpha.17"):
+                    assert saved_rule.clauses[0].when[0].value == 999
+                    assert saved_rule.priority == 10
             state = await entry.runtime_data.status()
             assert state["sources"][0]["reliability"]["today"]["entity_reports"] >= 3
             assert state["diagnostics"]

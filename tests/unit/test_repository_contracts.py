@@ -10,6 +10,7 @@ from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
 from custom_components.ede.core.configuration import load_configuration
 from custom_components.ede.core.version import EDE_VERSION
 from custom_components.ede.publication import prepare_publication
+from custom_components.ede.smart_ac_publication import describe_smart_ac
 from scripts.check_core_boundary import main as check_core_boundary
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -28,9 +29,9 @@ def test_manifest_and_hacs_baselines_are_consistent() -> None:
     )
     hacs = cast(dict[str, object], json.loads((ROOT / "hacs.json").read_text(encoding="utf-8")))
     assert manifest["domain"] == "ede"
-    assert manifest["version"] == EDE_VERSION == "0.1.0-alpha.8"
+    assert manifest["version"] == EDE_VERSION == "0.1.0-alpha.17"
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert project["project"]["version"] == "0.1.0a8"
+    assert project["project"]["version"] == EDE_VERSION.replace("-alpha.", "a")
     assert manifest["requirements"] == []
     assert manifest["config_flow"] is True
     assert manifest["integration_type"] == "service"
@@ -81,4 +82,11 @@ def test_v1_json_schema_accepts_both_examples_and_canonical_exports() -> None:
         validator.validate(payload)
         configuration = load_configuration(payload)
         validator.validate(configuration.to_dict())
-        assert prepare_publication(configuration, "synthetic-instance")
+        domain_outputs = describe_smart_ac(configuration, "synthetic-instance")
+        publications = prepare_publication(
+            configuration, "synthetic-instance", other_outputs=domain_outputs
+        )
+        assert publications or domain_outputs
+        if example.name == "smart-ac.synthetic.json":
+            assert len(domain_outputs) == 1
+            assert domain_outputs[0].suggested_entity_id == "sensor.ede_rm_zone_range_room"

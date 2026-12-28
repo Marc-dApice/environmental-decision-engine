@@ -9,6 +9,7 @@ from homeassistant.const import ATTR_DEVICE_CLASS, ATTR_UNIT_OF_MEASUREMENT
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 
+from .core.calculations import RECIPES
 from .core.contracts import DataType
 from .core.errors import ContractError
 from .core.identifiers import validate_entity_id
@@ -54,6 +55,9 @@ def numeric_source_options(
     raise ContractError("Choose an existing sensor or an available weather temperature.")
 
 
+_ON_OFF_DOMAINS = frozenset({"binary_sensor", "input_boolean", "switch"})
+
+
 _METADATA_ATTRIBUTES = frozenset(
     {
         "friendly_name",
@@ -74,6 +78,8 @@ def registered_reading_options(
 ) -> dict[str, Any]:
     """Infer a scalar reading contract without using display metadata as an observation."""
     validate_entity_id(entity)
+    if entity.startswith("ede_peer."):
+        raise ContractError("Accept remote inputs through EDE Connections")
     state = hass.states.get(entity)
     if state is None or state.state in ("unknown", "unavailable"):
         if (
@@ -111,11 +117,16 @@ def registered_reading_options(
     ):
         return {"data_type": "categorical", "allowed_values": sorted(set(declared))}
     if isinstance(raw, bool) or (
-        attribute is None and domain == "binary_sensor" and raw in ("on", "off")
+        attribute is None and domain in _ON_OFF_DOMAINS and raw in ("on", "off")
     ):
         return {"data_type": "boolean"}
     unit = _blank(attrs.get(ATTR_UNIT_OF_MEASUREMENT if attribute is None else f"{attribute}_unit"))
+    if attribute is not None and unit is None:
+        unit = _blank(attrs.get(f"{attribute}_unit_of_measurement"))
     if domain == "climate" and attribute in {
+        "min_temp",
+        "max_temp",
+        "target_temp_step",
         "temperature",
         "current_temperature",
         "target_temp_high",
@@ -150,8 +161,10 @@ def register_numeric_input(
     entity: str,
     attribute: str | None,
     display_name: str,
+    *,
+    source_unit_override: str | None = None,
 ) -> dict[str, object]:
-    """Register one upstream reading without creating an output or priority."""
+    """Register one upstream reading; declaring its unit does not convert its value."""
     incoming = registered_reading_options(hass, entity, attribute)
     registered = er.async_get(hass).async_get(entity)
     canonical = registered.entity_id if registered else entity
@@ -170,6 +183,14 @@ def register_numeric_input(
         if same_entity and row.get("entity_attribute") == binding["entity_attribute"]:
             raise ContractError("That reading is already registered; use it in Input mappings.")
     unit = incoming.get("source_unit")
+    if override := _blank(source_unit_override):
+        if incoming.get("data_type") != "number":
+            raise ContractError("Only a numeric reading can have a source unit.")
+        if attribute is None and unit and unit != override:
+            raise ContractError("A numeric entity state uses its reported unit.")
+        if len(override) > 24:
+            raise ContractError("Source units must be 24 characters or fewer.")
+        unit = override
     if attribute is None and not incoming and (state := hass.states.get(canonical)) is not None:
         unit = _blank(state.attributes.get(ATTR_UNIT_OF_MEASUREMENT))
     title = display_name.strip()
@@ -200,6 +221,36 @@ def map_registered_input(
     registry_id = cast(str | None, binding.get("registry_id"))
     registered = er.async_get(hass).async_get(registry_id) if registry_id else None
     kind = binding.get("data_type")
+    # Alpha.8 inferred switch states as text. Correct only unused, unitless
+    # registrations in the candidate; existing outputs keep their type and ID.
+    old = cast(list[dict[str, object]], explicit["source_mappings"])
+    if (
+        kind in (None, "text")
+        and entity.split(".", 1)[0] in _ON_OFF_DOMAINS
+        and not binding.get("entity_attribute")
+        and not binding.get("source_unit")
+        and not any(item["registered_input_id"] == reference for item in old)
+        and not existing_only
+    ):
+        kind = "boolean"
+        corrected = {**binding, "data_type": kind}
+        inputs = [corrected if row is binding else row for row in inputs]
+        explicit = {**explicit, "registered_inputs": inputs}
+    if entity.startswith("climate.") and binding.get("entity_attribute") == "target_temp_step":
+        source_unit = _blank(binding.get("source_unit") or data.get("source_unit"))
+        output_unit = _blank(data.get("unit"))
+        if existing_only:
+            logical = next(
+                (
+                    row
+                    for row in cast(list[dict[str, object]], explicit["logical_inputs"])
+                    if row["identifier"] == data.get("logical_input")
+                ),
+                None,
+            )
+            output_unit = _blank(logical.get("unit")) if logical else None
+        if source_unit != output_unit:
+            raise ContractError("Temperature steps must use the same source and output unit.")
     addition = add_source_mapping(
         hass,
         expand_registered_inputs(explicit),
@@ -215,7 +266,6 @@ def map_registered_input(
         existing_only=existing_only,
     )
     expanded = cast(list[dict[str, object]], addition["source_mappings"])
-    old = cast(list[dict[str, object]], explicit["source_mappings"])
     new = {name: value for name, value in expanded[-1].items() if name not in BINDING_FIELDS}
     new["registered_input_id"] = reference
     return {**addition, "registered_inputs": inputs, "source_mappings": [*old, new]}
@@ -240,7 +290,9 @@ def add_source_mapping(
         raise ContractError("Choose an existing logical input")
 
     entity_id = str(data["entity"])
-    registered = er.async_get(hass).async_get(entity_id)
+    registered = (
+        None if entity_id.startswith("ede_peer.") else er.async_get(hass).async_get(entity_id)
+    )
     canonical_entity = registered.entity_id if registered else entity_id
     if any(
         item["logical_input_id"] == identifier
@@ -260,7 +312,26 @@ def add_source_mapping(
         _validate_existing(selected, data)
 
     role, object_id = canonical_entity.split(".", 1)
-    provider = f"{role}.entity_{object_id}"
+    provider = canonical_entity if role == "calculated" else f"{role}.entity_{object_id}"
+    if role == "calculated":
+        recipe = next(
+            (
+                item
+                for item in cast(list[dict[str, Any]], document.get("calculated_inputs", []))
+                if item["id"] == canonical_entity
+            ),
+            None,
+        )
+        if recipe is None or registered is not None:
+            raise ContractError("Choose a defined internal calculation.")
+        semantics, unit = RECIPES[recipe["kind"]][1]
+        if selected.get("unit") != unit or selected.get("measurement_scope") != recipe["scope"]:
+            raise ContractError("Calculation quantity, unit and scope must match.")
+        if not existing_only:
+            selected["measurement_semantics"] = semantics
+        elif selected.get("measurement_semantics") != semantics:
+            raise ContractError("Calculated and measured quantities must match.")
+
     attribute = _blank(data.get("entity_attribute"))
     if attribute:
         attribute_id = _IDENTIFIER_TOKEN.sub("_", attribute.lower()).strip("_")
@@ -272,7 +343,7 @@ def add_source_mapping(
         raise ContractError("That source identifier already exists")
 
     source_unit = _blank(data.get("source_unit"))
-    if source_unit is None and attribute is None:
+    if source_unit is None and attribute is None and role != "ede_peer":
         state = hass.states.get(canonical_entity)
         if state is not None:
             source_unit = _blank(state.attributes.get(ATTR_UNIT_OF_MEASUREMENT))
@@ -308,7 +379,18 @@ def _new_logical_input(
     data_type = str(data["data_type"])
     unit = _blank(data.get("unit"))
     display_name = str(data.get("display_name") or identifier).strip()
-    semantics = identifier
+    semantics = _blank(data.get("measurement_semantics")) or identifier
+    known_quantities = {
+        quantity: typed_unit
+        for operands, result, _ in RECIPES.values()
+        for quantity, typed_unit in (*operands.values(), result)
+    }
+    if semantics != identifier and (
+        semantics not in known_quantities
+        or data_type != "number"
+        or known_quantities[semantics] != unit
+    ):
+        raise ContractError("Declared calculation quantity must have its exact numeric unit.")
     logical: dict[str, object] = {
         "identifier": identifier,
         "display_name": display_name,
@@ -327,7 +409,7 @@ def _new_logical_input(
             ]
         ),
     }
-    state = hass.states.get(entity_id)
+    state = None if entity_id.startswith("ede_peer.") else hass.states.get(entity_id)
     source_unit = _blank(data.get("source_unit"))
     if source_unit is None and state is not None:
         source_unit = _blank(state.attributes.get(ATTR_UNIT_OF_MEASUREMENT))

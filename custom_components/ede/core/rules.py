@@ -89,6 +89,7 @@ class ShadowRule:
     output: str
     required_inputs: tuple[str, ...]
     clauses: tuple[Clause, ...]
+    priority: int = 100
 
     @property
     def input_ids(self) -> frozenset[str]:
@@ -103,6 +104,7 @@ class ShadowRule:
             "output": self.output,
             "required_inputs": list(self.required_inputs),
             "clauses": [clause.to_dict() for clause in self.clauses],
+            **({"priority": self.priority} if self.priority != 100 else {}),
         }
 
 
@@ -134,6 +136,7 @@ class InputEvidence:
     quality: str
     selection_reason: str
     observation_id: str | None
+    calculation: dict[str, object] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,12 +152,14 @@ class ShadowDecision:
     checks: tuple[ClauseEvidence, ...] = ()
     required_checked: tuple[str, ...] = ()
     evidence: tuple[InputEvidence, ...] = ()
+    priority: int = 100
 
     def to_dict(self) -> dict[str, object]:
         return {
             "schema_version": 1,
             "id": self.rule_id,
             "output": self.output,
+            "priority": self.priority,
             "evaluated_at": self.evaluated_at,
             "revision": self.revision,
             "mode": "shadow",
@@ -192,6 +197,7 @@ def evaluate(rule: ShadowRule, values: Mapping[str, ScalarValue | None]) -> Shad
             output=rule.output,
             checks=tuple(checks),
             required_checked=required_checked,
+            priority=rule.priority,
         )
 
     for clause in rule.clauses:
@@ -283,6 +289,7 @@ def _evidence(state: ResolvedInput, value: ScalarValue | None) -> InputEvidence:
         state.quality.value,
         state.reason.value,
         fingerprint,
+        observation.calculation.to_dict() if observation and observation.calculation else None,
     )
 
 
@@ -311,3 +318,118 @@ def evaluate_resolved(
             )
         )
     return tuple(decisions)
+
+
+@dataclass(frozen=True, slots=True)
+class Arbitration:
+    """One output recommendation from a single immutable evaluation snapshot."""
+
+    output: str
+    outcome: Outcome
+    reason: str
+    priority: int | None
+    selected: tuple[str, ...]
+    blocking: tuple[str, ...]
+    suppressed: tuple[str, ...]
+    not_applicable: tuple[str, ...]
+    evaluated_at: str | None
+    revision: str | None
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "schema_version": 1,
+            "mode": "shadow",
+            "output": self.output,
+            "outcome": self.outcome.value,
+            "reason": self.reason,
+            "priority": self.priority,
+            "selected_rules": list(self.selected),
+            "blocking_rules": list(self.blocking),
+            "suppressed_rules": list(self.suppressed),
+            "not_applicable_rules": list(self.not_applicable),
+            "evaluated_at": self.evaluated_at,
+            "revision": self.revision,
+            "action_sent": False,
+        }
+
+
+def arbitrate(decisions: tuple[ShadowDecision, ...]) -> tuple[Arbitration, ...]:
+    """Lower priority number wins; unknown and equal-rank conflicts fail closed.
+
+    A rule with no matching clause is not applicable, not a veto. An explicit
+    or unresolved withhold remains a veto at its priority. A lower-priority
+    recommendation can never bypass a higher-priority unresolved rule.
+    """
+    outputs: dict[str, list[ShadowDecision]] = {}
+    for decision in decisions:
+        outputs.setdefault(decision.output, []).append(decision)
+    results: list[Arbitration] = []
+    for output, group in sorted(outputs.items()):
+        ordered = sorted(group, key=lambda item: (item.priority, item.rule_id))
+        snapshot = {(item.evaluated_at, item.revision) for item in ordered}
+        if len(snapshot) != 1:
+            results.append(
+                Arbitration(
+                    output,
+                    Outcome.WITHHOLD,
+                    "inconsistent_snapshot",
+                    None,
+                    (),
+                    tuple(item.rule_id for item in ordered),
+                    (),
+                    (),
+                    None,
+                    None,
+                )
+            )
+            continue
+        at, revision = next(iter(snapshot))
+        active = [item for item in ordered if item.reason != "no_matching_clause"]
+        skipped = tuple(item.rule_id for item in ordered if item.reason == "no_matching_clause")
+        if not active:
+            results.append(
+                Arbitration(
+                    output,
+                    Outcome.WITHHOLD,
+                    "no_applicable_rule",
+                    None,
+                    (),
+                    (),
+                    (),
+                    skipped,
+                    at,
+                    revision,
+                )
+            )
+            continue
+        rank = active[0].priority
+        top = [item for item in active if item.priority == rank]
+        suppressed = tuple(item.rule_id for item in active if item.priority != rank)
+        outcomes = {item.outcome for item in top}
+        top_ids = tuple(item.rule_id for item in top)
+        selected: tuple[str, ...]
+        blocking: tuple[str, ...]
+        if Outcome.WITHHOLD in outcomes:
+            outcome, reason = Outcome.WITHHOLD, "priority_withheld"
+            selected, blocking = (), top_ids
+        elif len(outcomes) > 1:
+            outcome, reason = Outcome.WITHHOLD, "priority_conflict"
+            selected, blocking = (), top_ids
+        else:
+            outcome, reason = top[0].outcome, "priority_selected"
+            selected, blocking = top_ids, ()
+        results.append(
+            Arbitration(
+                output,
+                outcome,
+                reason,
+                rank,
+                selected,
+                blocking,
+                suppressed,
+                skipped,
+                at,
+                revision,
+            )
+        )
+    return tuple(results)

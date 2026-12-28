@@ -1,0 +1,270 @@
+"""Packaged HA acceptance of native EDE peer sharing; isolated loopback only."""
+
+import argparse
+import asyncio
+import sys
+import tempfile
+from ipaddress import IPv4Interface
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+from uuid import uuid4
+
+import aiohttp
+from accept_ha import bootstrap, loopback_only, wait_for
+from accept_upgrade import extract_distribution, free_port, onboarding
+from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
+
+
+async def main(archive: Path) -> None:
+    with tempfile.TemporaryDirectory(prefix="ede-native-peers-") as temp:
+        config = Path(temp)
+        onboarding(config)
+        extract_distribution(archive, config)
+        sys.path.insert(0, str(config))
+        port = free_port()
+        hass = await bootstrap(config, port)
+        try:
+            # Two actual config entries in the isolated HA process; only the physical
+            # LAN boundary is stubbed. All WebSocket, TLS, SQLite and runtime paths are real.
+            async def add(name: str) -> Any:
+                flow = await hass.config_entries.flow.async_init("ede", context={"source": "user"})
+                created = await hass.config_entries.flow.async_configure(
+                    flow["flow_id"], {"name": name}
+                )
+                assert created["type"] == "create_entry"
+                return created["result"]
+
+            sender, receiver = await add("Synthetic sender"), await add("Synthetic receiver")
+            from custom_components.ede import connections, peer_lan
+            from custom_components.ede.peer_store import PeerStore
+
+            def open_isolated(directory: Path) -> PeerStore:
+                if not directory.exists():
+                    directory.mkdir(parents=True)
+                    identity = uuid4()
+                    (directory / "identity").write_text(str(identity))
+                    return PeerStore.create(
+                        directory / "peers.sqlite3", identity=identity, isolated=True
+                    )
+                from uuid import UUID
+
+                return PeerStore(
+                    directory / "peers.sqlite3",
+                    identity=UUID((directory / "identity").read_text()),
+                    isolated=True,
+                )
+
+            async def adapters(_hass: Any) -> list[dict[str, Any]]:
+                return [{"enabled": True, "ipv4": [{"address": "127.0.0.1", "network_prefix": 8}]}]
+
+            def interface(address: str, _adapters: Any) -> IPv4Interface:
+                assert address == "127.0.0.1"
+                return IPv4Interface("127.0.0.1/8")
+
+            def peer_address(net: IPv4Interface, address: str) -> str:
+                assert net.ip.is_loopback and address == "127.0.0.1"
+                return address
+
+            with (
+                patch.object(connections, "open_store", open_isolated),
+                patch.object(connections, "async_get_adapters", adapters),
+                patch.object(connections, "local_network", interface),
+                patch.object(connections, "check_peer_address", peer_address),
+                patch.object(peer_lan, "check_peer_address", peer_address),
+            ):
+                source_id = "ede_input.synthetic_temperature"
+                source = "sensor.synthetic_temperature"
+                doc = {
+                    "schema_version": 1,
+                    "revision": "synthetic-source",
+                    "registered_inputs": [
+                        {
+                            "identifier": source_id,
+                            "entity_id": source,
+                            "integration_domain": "sensor",
+                            "source_unit": "C",
+                            "data_type": "number",
+                            "display_name": "Synthetic temperature",
+                        }
+                    ],
+                }
+                hass.config_entries.async_update_entry(sender, options={"document": doc})
+                assert await hass.config_entries.async_reload(sender.entry_id)
+                hass.states.async_set(source, "0", {"unit_of_measurement": "C"})
+                owner = await hass.auth.async_create_user(
+                    "Synthetic owner", group_ids=[GROUP_ID_ADMIN]
+                )
+                viewer = await hass.auth.async_create_user(
+                    "Synthetic viewer", group_ids=[GROUP_ID_USER]
+                )
+                endpoint = f"http://127.0.0.1:{port}"
+
+                async def token(user: Any) -> str:
+                    return hass.auth.async_create_access_token(
+                        await hass.auth.async_create_refresh_token(user, client_id=endpoint + "/")
+                    )
+
+                async with aiohttp.ClientSession() as session:
+                    # The isolated Core fixture cannot start HA zeroconf (wildcard UDP bind).
+                    # Inject the same bounded aiohttp session that the HA helper supplies.
+                    connections.async_get_clientsession = lambda _hass: session
+                    async with session.ws_connect(endpoint + "/api/websocket") as ws:
+                        assert (await ws.receive_json())["type"] == "auth_required"
+                        await ws.send_json({"type": "auth", "access_token": await token(viewer)})
+                        assert (await ws.receive_json())["type"] == "auth_ok"
+                        await ws.send_json(
+                            {
+                                "id": 1,
+                                "type": "ede/panel",
+                                "entry_id": receiver.entry_id,
+                                "operation": "connections",
+                            }
+                        )
+                        assert not (await ws.receive_json())["success"]
+                    async with session.ws_connect(endpoint + "/api/websocket") as ws:
+                        assert (await ws.receive_json())["type"] == "auth_required"
+                        await ws.send_json({"type": "auth", "access_token": await token(owner)})
+                        assert (await ws.receive_json())["type"] == "auth_ok"
+                        request_id = 0
+
+                        async def call(entry: Any, operation: str, **fields: Any) -> Any:
+                            nonlocal request_id
+                            request_id += 1
+                            await ws.send_json(
+                                {
+                                    "id": request_id,
+                                    "type": "ede/panel",
+                                    "entry_id": entry.entry_id,
+                                    "operation": operation,
+                                    **fields,
+                                }
+                            )
+                            async with asyncio.timeout(25):
+                                response = await ws.receive_json()
+                            assert response["success"], response.get("error", {}).get("code")
+                            return response["result"]
+
+                        async def conn(entry: Any, action: str = "status", **data: Any) -> Any:
+                            return await call(
+                                entry, "connections", connection_action=action, connection_data=data
+                            )
+
+                        assert (await conn(sender))["identity"] is None
+                        a, b = await conn(sender, "prepare"), await conn(receiver, "prepare")
+                        await conn(sender, "enable", address="127.0.0.1", port=free_port())
+                        await conn(receiver, "enable", address="127.0.0.1", port=0)
+                        bundle = await conn(
+                            sender,
+                            "pair_export",
+                            peer_id=b["identity"],
+                            name="Receiver",
+                            peer_address="127.0.0.1",
+                            share_ids=[source_id],
+                        )
+                        await conn(
+                            receiver,
+                            "pair_import",
+                            peer_id=a["identity"],
+                            name="Sender",
+                            origin=bundle["origin"],
+                            certificate=bundle["certificate"],
+                            fingerprint=bundle["fingerprint"],
+                            credential=bundle["credential"],
+                        )
+                        for _ in range(30):
+                            status = await conn(receiver)
+                            offers = status["peers"][0]["incoming"]
+                            if offers:
+                                break
+                            await asyncio.sleep(1)
+                        assert len(offers) == 1 and not offers[0]["approved"]
+                        assert bundle["credential"] not in str(status)
+                        row = offers[0]
+                        result = await conn(
+                            receiver,
+                            "accept",
+                            peer_id=a["identity"],
+                            input_id=source_id,
+                            revision=row["revision"],
+                        )
+                        registered_id = result["registered_input_id"]
+                        doc = (await call(receiver, "export"))["document"]
+                        registration = next(
+                            x for x in doc["registered_inputs"] if x["identifier"] == registered_id
+                        )
+                        doc["logical_inputs"] = [
+                            {
+                                "identifier": "custom.remote_temperature",
+                                "domain": "custom",
+                                "display_name": "Remote temperature",
+                                "data_type": "number",
+                                "unit": "C",
+                                "measurement_semantics": "temperature",
+                                "measurement_scope": "synthetic",
+                                "publication": {
+                                    "suggested_entity_id": "sensor.ede_sm_remote_temperature"
+                                },
+                            }
+                        ]
+                        doc["source_mappings"] = [
+                            {
+                                "identifier": "source.remote_temperature",
+                                "logical_input_id": "custom.remote_temperature",
+                                "physical_source_id": "peer.remote_temperature",
+                                "registered_input_id": registered_id,
+                                "data_type": "number",
+                                "source_unit": "C",
+                                "measurement_boundary": "synthetic",
+                                "freshness_seconds": 120,
+                                "recovery_observations": 1,
+                                "semantically_verified": True,
+                            }
+                        ]
+                        preview = await call(receiver, "preview", document=doc)
+                        await call(
+                            receiver, "activate", document=doc, confirmation=preview["confirmation"]
+                        )
+                        # Fresh native source update after both reloads. A fake HA state with
+                        # the virtual peer ID must never replace the authenticated value.
+                        hass.states.async_set(
+                            registration["entity_id"], "999", {"unit_of_measurement": "C"}
+                        )
+                        hass.states.async_set(source, "7", {"unit_of_measurement": "C"})
+                        async with asyncio.timeout(35):
+                            while not hass.states.is_state(
+                                "sensor.ede_sm_remote_temperature", "7.0"
+                            ) and not hass.states.is_state("sensor.ede_sm_remote_temperature", "7"):
+                                await asyncio.sleep(1)
+                        observed = await call(
+                            receiver,
+                            "preview_source",
+                            document=(await call(receiver, "export"))["document"],
+                            identifier="source.remote_temperature",
+                        )
+                        assert observed["value"] == 7
+                        await conn(receiver, "revoke", peer_id=a["identity"])
+                        await wait_for(
+                            lambda: hass.states.is_state(
+                                "sensor.ede_sm_remote_temperature", "unavailable"
+                            ),
+                            "revoked peer withheld",
+                        )
+                        assert not (await conn(receiver))["peers"][0]["receiving"]
+                        await conn(sender, "disable")
+                        assert not (await conn(sender))["active"]
+                        print(
+                            "VERIFIED native HA gate, TLS pairing, registered and mapped input, "
+                            "spoof protection, reload, revoke and cleanup",
+                            flush=True,
+                        )
+        finally:
+            await hass.async_stop()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("package", type=Path)
+    args = parser.parse_args()
+    sys.addaudithook(loopback_only)
+    asyncio.run(main(args.package.resolve()))

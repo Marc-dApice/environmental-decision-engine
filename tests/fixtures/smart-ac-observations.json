@@ -1,0 +1,19 @@
+{
+  "core_setpoint": 21,
+  "core_variance": 1.5,
+  "demand_active": false,
+  "remaining_minutes": 120,
+  "battery_soc": 60,
+  "battery_runtime": 4,
+  "already_cooling": true,
+  "manual_override": false,
+  "period": "day",
+  "indoor_temperature": 23,
+  "outdoor_temperature": 30,
+  "door_open": false,
+  "room_temperature": 23,
+  "room_occupied": true,
+  "room_override": false,
+  "room_offset": -2,
+  "extreme_mode": "none"
+}

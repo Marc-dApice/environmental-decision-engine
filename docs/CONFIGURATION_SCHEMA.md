@@ -176,3 +176,69 @@ separately from the label. Changing a label does not change its identifier.
 Existing `ha.input_...` IDs and references stay valid and are not migrated.
 This is not a Home Assistant entity ID: the upstream entity and mapped
 `sensor.ede_sm_...` output keep their own identities.
+
+## Calculated inputs (optional Alpha.14 contract)
+
+A calculated source is a virtual reading with an ID under calculated.*, referenced
+by an ordinary registered input under ede_input.*. The binding has integration_domain
+calculated, numeric data_type and the exact recipe output source_unit; it must not
+carry an entity registry ID, attribute or provider timestamp attribute. The virtual
+ID is never a HA state subscription and cannot ingest a provider report.
+
+Declare the optional top-level calculated_inputs array (maximum 32 definitions).
+Each definition has id, kind, scope, inputs (name to logical input ID), parameters
+(recipe-specific numeric constants) and maximum_skew_seconds (positive, at most
+3600). Matching measurement_semantics, declared measurement_scope and exact
+canonical unit are required for every operand and mapped output. The target source
+mapping uses physical_source_id equal to the virtual ID with identity conversion.
+Calculated sources cannot claim verified independent upstream via an arbitrary
+dependency label. Known dependency cycles are rejected before activation.
+
+| kind | required readings | result quantity and unit | parameters |
+|---|---|---|---|
+| battery_runtime | soc: battery_state_of_charge (%); discharge: battery_discharge_power (W), positive discharge | battery_runtime_to_reserve (h) | capacity_kwh (>0, usable capacity); reserve_percent (0–100) |
+| solar_surplus | generation: pv_generation_power (W); load: house_load_power (W) | available_solar_surplus (W) | none |
+| apparent_power | voltage: rms_voltage (V); current: rms_current (A), same single phase | single_phase_apparent_power (VA) | none |
+| calibrated_illuminance | raw: illuminance_raw (count) | illuminance (lx) | scale (>0), offset (lx), verified calibration |
+
+All examples require compatible physical measurement boundaries. Battery runtime
+is an estimate at the current discharge rate, not a forecast; solar surplus is
+a PV-minus-load estimate, not measured grid export. A missing operand, unverified
+quantity, invalid result or timestamp skew over the stated limit yields unavailable.
+The saved rule and source trace may include calculation evidence containing the
+raw component identities and timestamps; only the authorized local admin panel
+can view it. Do not export private traces outside the household. Observer-visible
+mapped sensors publish compact calculated provenance without component data.
+
+Create new explicitly typed numeric mappings before registering the calculation,
+or import a validated configuration document. Editing recipe definitions is
+available through Settings configuration preview/import; the first dedicated
+form creates a new definition only. Neither workflow silently reinterprets an
+existing published input.
+
+
+## Output-level shadow rule arbitration (Alpha 15)
+
+Each rule accepts optional integer `priority` (1 through 1000, lower number is
+higher precedence). Omitted priority means 100; default is omitted from exports
+to preserve legacy configuration identity. Rule order and clause order remain
+independent. For each output, evaluate every rule against one immutable resolved
+snapshot; a rule with no matched clause is not applicable. At the highest
+applicable priority, explicit or evidence-related withholding blocks lower
+recommendations; contradictory recommend/decline results at equal priority
+produce `priority_conflict` and withhold. Agreement selects all top-priority
+rules. Lower applicable rules are suppressed. No applicable rule yields
+withhold. A mismatched snapshot is rejected, never combined.
+
+The additive `output_arbitrations` status array includes output, outcome, reason,
+selected priority, selected/blocking/suppressed/not-applicable rule IDs,
+evaluation time, configuration revision, and `action_sent: false`. The preview
+returns the candidate rule's individual evidence plus `arbitration` for that
+output, using all peer rules in the candidate document. Neither preview nor
+arbitration changes actual mapped output state or dispatches equipment commands.
+
+## Smart AC shadow domain (Alpha 16)
+
+Opt-in via domains[].identifier = smart_ac, enabled = true. Domain settings bind typed logical inputs for core setpoint/variance, demand active and remaining minutes, battery SOC and estimated runtime, cooling state, manual override, day/night period, indoor/outdoor temperature, alfresco door and optional extreme-mode selector. Each zone has an ID, group, day/night ranks, bounded offset, and temperature/occupied/override/offset input bindings. The offset shifts the zone centre independently of the existing variance. Extreme modes none, bias and narrow change effective/selectable offset only. On observed day-to-night transition, a previous local offset is reset until a fresh selection.
+
+Trial demand settings: reserve 10%, shutdown buffer 2%, rundown 20 minutes, widened variance 2 C, warm shift 0.5 C and reassessment 15 minutes. These are test assumptions, not commissioned thresholds. Missing or unsafe evidence withholds; the controller cannot start equipment during demand. The output owner publishes sensor.ede_rm_zone_range_<zone> with range, offset bounds, recommendation and evidence, and action_sent is always false. See examples/smart-ac.synthetic.json.

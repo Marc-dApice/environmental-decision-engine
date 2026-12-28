@@ -34,7 +34,7 @@ jobs:
 
       - name: Install locked development tools
         run: |
-          python -m pip install --disable-pip-version-check "pip==26.3"
+          python -m pip install --disable-pip-version-check "pip==26.3.1"
           python -m pip install --disable-pip-version-check ".[dev]" "homeassistant==2026.12.0" "home-assistant-frontend==20261125.4" "playwright==1.65.3"
 
       - name: Check formatting
@@ -50,7 +50,7 @@ jobs:
         run: python -m pytest
 
       - name: Test EDE trace panel
-        run: node --test tests/decision_trace.test.mjs
+        run: node --test tests/*.test.mjs
 
       - name: Enforce portable core boundary
         run: python scripts/check_core_boundary.py
@@ -89,6 +89,7 @@ jobs:
           python -m playwright install --with-deps chromium
           python scripts/accept_decision_trace.py
           python scripts/accept_ha.py dist/d0/ede.zip --browser
+          python scripts/accept_connections.py dist/d0/ede.zip
 
       - name: Upgrade the released alpha.1 package and compile temperature statistics
         run: |
@@ -97,6 +98,11 @@ jobs:
             --output "$RUNNER_TEMP/ede-v0.1.0-alpha.1.zip"
           echo "4a580c144d3e72dfb7653169b8a5e23e7b970ac69d9df3ad40e97d8290bbc4aa  $RUNNER_TEMP/ede-v0.1.0-alpha.1.zip" | sha256sum -c
           python scripts/accept_upgrade.py "$RUNNER_TEMP/ede-v0.1.0-alpha.1.zip" dist/d0/ede.zip
+
+      - name: Verify Alpha 8 upgrade with connections disabled
+        run: |
+          python scripts/build_release.py --revision v0.1.0-alpha.8 --output dist/alpha8
+          python scripts/accept_alpha8_upgrade.py dist/alpha8/ede.zip dist/d0/ede.zip
 
       - name: Retain the validated local release candidate
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
