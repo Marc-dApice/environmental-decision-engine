@@ -1,6 +1,7 @@
 {
   "domain": "ede",
   "name": "Environmental Decision Engine",
+  "after_dependencies": ["network"],
   "codeowners": ["@Marc-dApice"],
   "config_flow": true,
   "dependencies": ["http", "panel_custom", "persistent_notification", "websocket_api"],
