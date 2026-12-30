@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-alpha.23 (unpublished resilience candidate)
+
+- Decouple current monitoring and EDE Connections recovery from expensive historical summaries.
+- Compute the existing historical metrics from a bounded, consistent local SQLite snapshot on a separate worker; unavailable summaries are explicitly reported, never substituted by zero.
+- Retain all existing configuration, history, raw/mapped/display scopes and fail-closed typed consumer provenance; no application or actuator changes.
+
 ## 0.1.0-alpha.22 (offline architecture candidate)
 
 - Separate application policy, equipment control, provider and card from the generic EDE runtime.

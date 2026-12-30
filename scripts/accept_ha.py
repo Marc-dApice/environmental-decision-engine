@@ -332,7 +332,7 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
                 return response["result"]
 
             payload = document()
-            generic_boundary = module.EDE_VERSION == "0.1.0-alpha.22"
+            generic_boundary = module.EDE_VERSION in {"0.1.0-alpha.22", "0.1.0-alpha.23"}
             if generic_boundary:
                 payload["domains"] = [
                     {
@@ -412,6 +412,49 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
                 assert row.value == 20 and row.eligible_at(exact.captured_at) == 20
                 assert row.source_entity == PRIMARY and row.valid_until is not None
                 assert row.eligible_at(row.valid_until) is None
+                if module.EDE_VERSION == "0.1.0-alpha.23":
+                    from threading import Event
+                    from unittest.mock import patch
+
+                    runtime = entry.runtime_data
+                    history = runtime._historical_status
+                    entered, release = Event(), Event()
+
+                    def held_history(*args: Any) -> dict[str, object]:
+                        entered.set()
+                        if not release.wait(5):
+                            raise AssertionError("History concurrency acceptance timed out")
+                        return history(*args)
+
+                    with patch.object(runtime, "_historical_status", held_history):
+                        historical = asyncio.create_task(runtime.status())
+                        try:
+                            assert await asyncio.to_thread(entered.wait, 2)
+                            fast = await asyncio.wait_for(call("status", include_history=False), 2)
+                            assert fast["revision"] == preview["revision"]
+                            assert not fast.get("history_complete")
+                            peer = await asyncio.wait_for(call("connections"), 2)
+                            assert peer["active"] is False
+                            fresh = await asyncio.wait_for(
+                                async_read_snapshot(
+                                    hass,
+                                    entry_id=entry.entry_id,
+                                    expected_revision=preview["revision"],
+                                    logical_inputs=("custom.canopy",),
+                                ),
+                                2,
+                            )
+                            assert (
+                                fresh.reading("custom.canopy").eligible_at(fresh.captured_at) == 20
+                            )
+                        finally:
+                            release.set()
+                            completed = await asyncio.wait_for(historical, 10)
+                        assert completed["history_complete"] is True
+                    print(
+                        "Verified native peer/current/consumer independence while history is held",
+                        flush=True,
+                    )
                 for rev, inputs in (
                     ("wrong", ("custom.canopy",)),
                     (preview["revision"], ("custom.unknown",)),
@@ -649,6 +692,7 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
                     "0.1.0-alpha.20",
                     "0.1.0-alpha.21",
                     "0.1.0-alpha.22",
+                    "0.1.0-alpha.23",
                 ):
                     updated = saved["rules"][1]
                     assert updated["clauses"][0]["when"][0]["value"] == 999
@@ -1505,6 +1549,7 @@ async def main(archive: Path, browser: bool) -> None:
                     "0.1.0-alpha.20",
                     "0.1.0-alpha.21",
                     "0.1.0-alpha.22",
+                    "0.1.0-alpha.23",
                 ):
                     assert saved_rule.clauses[0].when[0].value == 999
                     assert saved_rule.priority == 10
