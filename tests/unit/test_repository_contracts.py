@@ -33,6 +33,8 @@ def test_manifest_and_hacs_baselines_are_consistent() -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     assert project["project"]["version"] == EDE_VERSION.replace("-alpha.", "a")
     assert manifest["requirements"] == []
+    assert "mqtt" in manifest["after_dependencies"]
+    assert "mqtt" not in manifest["dependencies"]
     assert manifest["config_flow"] is True
     assert manifest["integration_type"] == "service"
     assert hacs["homeassistant"] == "2026.12.0"
