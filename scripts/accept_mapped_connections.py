@@ -398,19 +398,30 @@ async def main(archive: Path, *, browser: bool = False, executable: Path | None 
                         assert output is not None
                         virtual = "ede_peer." + result["registered_input_id"].split(".", 1)[1]
                         hass.states.async_set(virtual, "999", {"unit_of_measurement": "C"})
+                        # Browser previews may consume much of a source's report lifetime.
+                        # Exercise a distinct, genuine synthetic source report after the
+                        # admin review; do not refresh cached evidence or weaken expiry.
+                        expected = 8 if browser else 7
+                        if browser:
+                            hass.states.async_set(source, "8", {"unit_of_measurement": "C"})
                         await wait_for(
-                            lambda: hass.states.is_state(output, "7")
-                            or hass.states.is_state(output, "7.0"),
+                            lambda: hass.states.is_state(output, str(expected))
+                            or hass.states.is_state(output, f"{expected}.0"),
                             "actual mapped output",
-                            35,
+                            45,
                         )
                         assert receiver.runtime_data._monitor is not None
                         # Compare original source timestamp, never the HTTPS receipt timestamp.
                         observation = await receiver.runtime_data._job(
                             lambda: receiver.runtime_data._monitor.result(logical)
                         )
-                        assert observation.value == 7
-                        assert observation.observed_at == datetime.fromisoformat(row["observed_at"])
+                        assert observation.value == expected
+                        expected_stamp = (
+                            hass.states.get(source).last_reported
+                            if browser
+                            else datetime.fromisoformat(row["observed_at"])
+                        )
+                        assert observation.observed_at == expected_stamp
                         current = (await conn(receiver))["mapped_peers"][0]["mapped_incoming"][0]
                         assert current["approval"] == "approved"
                         await conn(receiver, "mapped_revoke_receive", peer_id=a["identity"])
