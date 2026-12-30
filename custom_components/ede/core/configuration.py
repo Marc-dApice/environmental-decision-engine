@@ -571,13 +571,24 @@ def _validate_semantics(configuration: EDEConfiguration) -> None:
             raise ConfigurationError(
                 f"{path}.entity_id", "EDE outputs cannot be mapped back into EDE inputs"
             )
-        if mapping.categorical_mapping and (
-            contract.data_type is not DataType.CATEGORICAL
-            or any(value not in contract.allowed_values for _, value in mapping.categorical_mapping)
-        ):
-            raise ConfigurationError(
-                f"{path}.categorical_mapping", "must map to a declared category"
-            )
+        if mapping.categorical_mapping:
+            if contract.data_type is DataType.BOOLEAN:
+                if any(
+                    not key.strip()
+                    or key.casefold() in {"unknown", "unavailable", "none", "null"}
+                    or value not in {"true", "false"}
+                    for key, value in mapping.categorical_mapping
+                ):
+                    raise ConfigurationError(
+                        f"{path}.categorical_mapping",
+                        "boolean transforms require known tokens and true/false outputs",
+                    )
+            elif contract.data_type is not DataType.CATEGORICAL or any(
+                value not in contract.allowed_values for _, value in mapping.categorical_mapping
+            ):
+                raise ConfigurationError(
+                    f"{path}.categorical_mapping", "must map to a declared category"
+                )
         if not mapping.enabled:
             continue
         if not compatible_units(mapping.source_unit, contract.unit):

@@ -125,6 +125,19 @@ def _value(
             return None, ReportIssue.OUT_OF_BOUNDS
         return value, None
     if contract.data_type is DataType.BOOLEAN:
+        if mapping.categorical_mapping:
+            # A reviewed categorical-to-boolean transform is exhaustive, never a truthiness cast.
+            if not isinstance(raw, str) or raw.casefold() in {
+                "unknown",
+                "unavailable",
+                "none",
+                "null",
+            }:
+                return None, ReportIssue.INVALID_TRANSFORMATION
+            transformed = dict(mapping.categorical_mapping).get(raw)
+            if transformed not in {"true", "false"}:
+                return None, ReportIssue.INVALID_TRANSFORMATION
+            return transformed == "true", None
         if isinstance(raw, bool):
             return raw, None
         if isinstance(raw, str) and raw in _BOOLEAN:
