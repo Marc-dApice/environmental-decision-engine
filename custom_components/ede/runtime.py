@@ -43,6 +43,12 @@ from .connections import Connections
 from .core.assurance import Assurance
 from .core.components import Component
 from .core.configuration import EDEConfiguration, load_configuration
+from .core.consumer import (
+    CONSUMER_API_VERSION,
+    MAX_CONSUMER_INPUTS,
+    ConsumerSnapshot,
+    project_consumer_reading,
+)
 from .core.contracts import DataType, MeasurementKind, SourceMapping
 from .core.domains.smart_ac import (
     DOMAIN as SMART_AC_DOMAIN,
@@ -722,6 +728,46 @@ class Runtime:
         selected = next(item.to_dict() for item in decisions if item.rule_id == rule.identifier)
         selected["arbitration"] = arbitrate(decisions)[0].to_dict()
         return selected
+
+    async def consumer_snapshot(
+        self, expected_revision: str, logical_inputs: tuple[str, ...]
+    ) -> ConsumerSnapshot:
+        """Read only the selected complete worker snapshot; pending input is withheld."""
+        if (
+            not logical_inputs
+            or len(logical_inputs) > MAX_CONSUMER_INPUTS
+            or len(set(logical_inputs)) != len(logical_inputs)
+        ):
+            raise ValueError("Invalid consumer input scope")
+        async with self._lock:
+            if (
+                self._closed
+                or self.error
+                or self._gap
+                or self._reports
+                or self._monitor is None
+                or expected_revision != self.document.revision
+            ):
+                raise ValueError("EDE snapshot unavailable or configuration changed")
+            known = {item.identifier for item in self.document.logical_inputs}
+            if not set(logical_inputs) <= known:
+                raise ValueError("Unknown consumer input")
+            at = max(datetime.now(UTC), self._clock)
+            result = await self._job(partial(self._consumer_snapshot, logical_inputs, at))
+            if self._closed or self.error or self._gap or self._reports:
+                raise ValueError("EDE input changed during snapshot")
+            return result
+
+    def _consumer_snapshot(self, logical_inputs: tuple[str, ...], at: datetime) -> ConsumerSnapshot:
+        monitor = self._monitor
+        assert monitor is not None
+        return ConsumerSnapshot(
+            CONSUMER_API_VERSION,
+            self.entry.entry_id,
+            self.document.revision,
+            at,
+            tuple(project_consumer_reading(monitor.result(key), at) for key in logical_inputs),
+        )
 
     async def status(self) -> dict[str, object]:
         async with self._lock:
