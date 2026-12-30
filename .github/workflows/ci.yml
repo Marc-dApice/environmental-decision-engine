@@ -110,6 +110,8 @@ jobs:
           python scripts/accept_alpha8_upgrade.py dist/alpha19/ede.zip dist/d0/ede.zip
           python scripts/build_release.py --revision v0.1.0-alpha.20 --output dist/alpha20
           python scripts/accept_alpha8_upgrade.py dist/alpha20/ede.zip dist/d0/ede.zip
+          python scripts/build_release.py --revision v0.1.0-alpha.22 --output dist/alpha22
+          python scripts/accept_alpha8_upgrade.py dist/alpha22/ede.zip dist/d0/ede.zip
 
       - name: Retain the validated local release candidate
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

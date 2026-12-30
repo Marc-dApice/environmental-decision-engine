@@ -23,7 +23,12 @@ async def phase(config: Path, kind: str, port: int) -> None:
         from custom_components.ede import EDE_VERSION
 
         if kind == "base":
-            assert EDE_VERSION in {"0.1.0-alpha.8", "0.1.0-alpha.19", "0.1.0-alpha.20"}
+            assert EDE_VERSION in {
+                "0.1.0-alpha.8",
+                "0.1.0-alpha.19",
+                "0.1.0-alpha.20",
+                "0.1.0-alpha.22",
+            }
             flow = await hass.config_entries.flow.async_init("ede", context={"source": "user"})
             created = await hass.config_entries.flow.async_configure(
                 flow["flow_id"], {"name": "Synthetic upgrade"}
