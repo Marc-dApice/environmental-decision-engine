@@ -292,6 +292,7 @@ class HealthMonitor:
                 None,
                 Evidence.INSUFFICIENT,
                 Evidence.ENTITY_REPORT,
+                Evidence.OWNER_POLICY_SNAPSHOT,
             )
             if availability is True:
                 online += elapsed

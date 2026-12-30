@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.0-alpha.19 (unpublished owner-policy snapshot candidate)
+
+- Opt-in sampling only for registry-pinned, semantically reviewed native HA owner
+  helpers; static configuration resolves after reload without synthetic sensor
+  observations. No change to non-opted physical measurements, LAN protocol v1,
+  publications, or command boundary.
+- Distinct owner-policy evidence; no physical delivery credit. Unknown/restored
+  placeholders and invalid or disabled helpers are withheld. Existing documents
+  remain valid; no schema or database migration.
+- No production installation or public release approved.
+
 ## 0.1.0-alpha.17 (EDE Connections LAN pilot)
 
 - Read-only, opt-in LAN peer exchange with independent receiver identity, per-peer allowlists, pinned TLS and registered-input specifications.

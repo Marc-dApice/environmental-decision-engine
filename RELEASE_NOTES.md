@@ -1,3 +1,27 @@
+# EDE v0.1.0-alpha.19 - unpublished candidate
+
+Alpha19 is reserved for the small Alpha17-compatible owner-policy snapshot fix;
+private Phase2 work has reserved Alpha18 and must merge this fix before a later
+public version (Alpha20 or newer). This candidate has no Phase2 mapped protocol,
+no actuator dispatcher, and is not published or approved for installation.
+
+Existing configuration v1 and history storage are unchanged. The opt-in tag
+`owner_policy_snapshot` applies only to individually reviewed, registry-pinned
+`input_number`, `input_boolean`, or `input_select` native owner-configured
+helpers. Samples are taken initially, after relevant native changes, and at
+most once per minute otherwise; they are configuration evidence rather than
+physical delivery. Unknown/restored placeholders and invalid identities are
+withheld. No cached physical reading is seeded or refreshed. Existing documents
+without the tag behave as before. Never label a physical sensor or template
+derived from physical telemetry as an owner configuration source.
+
+Approval and isolated sandbox validation are required before rollout. Preserve
+exact previous package, document and native connection state. On rollback,
+restore the original document before reverting Alpha17: its parser can retain
+the opt-in tag but does not implement its behavior.
+
+---
+
 # EDE v0.1.0-alpha.17 — LAN Connections pilot
 
 This cumulative prerelease includes the Alpha 9–16 registered-input, rule manager, summary, calculated-input, arbitration and Smart AC shadow improvements. Alpha 17 adds admin-owned read-only connections between EDE instances. Existing rules remain observation-only; no device actions are dispatched.

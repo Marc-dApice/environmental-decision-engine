@@ -33,6 +33,7 @@ class Evidence(StrEnum):
     DIRECT_POLL = "direct_poll"
     PROVIDER = "provider_observation"
     ENTITY_REPORT = "entity_report"
+    OWNER_POLICY_SNAPSHOT = "owner_policy_snapshot"
     AVAILABILITY_EVENT = "availability_event"
     INSUFFICIENT = "insufficient"
 

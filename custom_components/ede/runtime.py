@@ -60,6 +60,7 @@ from .core.normalization import ReportIssue, SourceReport, normalize_report
 from .core.observation import ObservationStatus
 from .core.reliability import Evidence, Period
 from .core.rules import ShadowDecision, ShadowRule, arbitrate, evaluate_resolved
+from .policy_snapshot import POLICY_TAG, accepts_policy_binding, policy_snapshot
 from .publication import (
     PublicationDescriptor,
     PublicationSignature,
@@ -117,6 +118,11 @@ def describe_configuration(
     for mapping in document.source_mappings:
         entity, _ = binding(registry, mapping)
         key = (mapping.logical_input_id, entity)
+        if POLICY_TAG in mapping.consumer_tags and not accepts_policy_binding(registry, mapping):
+            raise ConfigurationError(
+                "$.source_mappings",
+                "Owner policy snapshot needs a pinned native helper and reviewed semantics",
+            )
         if mapping.enabled and key in bindings:
             raise ConfigurationError("$.source_mappings", "Duplicate source registry binding")
         if mapping.enabled:
@@ -280,6 +286,7 @@ class Runtime:
         self._report_times: dict[str, datetime] = {}
         self._clock = datetime.now(UTC)
         self._poll_interval = min(timedelta(seconds=5), document.assurance.maximum_gap / 2)
+        self._next_policy_sample = self._clock
         self._next_cleanup = self._clock
         self._gap = False
 
@@ -380,6 +387,9 @@ class Runtime:
             self._watermarks[entity] = reported
         instant = reported or datetime.now(UTC)
         for mapping_id in self._sources.get(entity, ()):
+            if POLICY_TAG in self._mappings[mapping_id].consumer_tags:
+                self._next_policy_sample = min(self._next_policy_sample, instant)
+                continue
             if len(self._reports) >= _MAX_REPORTS:
                 self._reports.clear()
                 self._gap = True
@@ -393,7 +403,29 @@ class Runtime:
                 self.hass, self._cycle(), "EDE observation batch"
             )
 
-    def _take_snapshot(self, reports: Reports, at: datetime, gap: bool) -> Snapshot:
+    @callback
+    def _policy_samples(self, at: datetime) -> tuple[tuple[str, SourceReport], ...]:
+        if at < self._next_policy_sample:
+            return ()
+        self._next_policy_sample = at + timedelta(seconds=60)
+        result = []
+        for key, mapping in self._mappings.items():
+            if POLICY_TAG not in mapping.consumer_tags:
+                continue
+            state = None
+            if accepts_policy_binding(self._registry, mapping):
+                entity, _ = binding(self._registry, mapping)
+                state = self.hass.states.get(entity)
+            result.append((key, policy_snapshot(mapping, state, at)))
+        return tuple(result)
+
+    def _take_snapshot(
+        self,
+        reports: Reports,
+        at: datetime,
+        gap: bool,
+        policies: tuple[tuple[str, SourceReport], ...] = (),
+    ) -> Snapshot:
         monitor = self._monitor
         assert monitor is not None
         if gap:
@@ -410,6 +442,11 @@ class Runtime:
             if self._trial is not None and self._clock < self._trial.until:
                 self._trial.observe(key, report, evidence)
         self._clock = max(self._clock, at)
+        for key, report in policies:
+            evidence = Evidence.OWNER_POLICY_SNAPSHOT
+            if monitor.report(key, report, evidence=evidence):
+                self._recent[key] = (report, evidence)
+            self._report_times[key] = at
         # Only the trusted peer transport projects virtual input reports. Never subscribe
         # to or read a HA state with the reserved virtual identifier.
         peer_readings = self.connections.accepted
@@ -482,7 +519,7 @@ class Runtime:
                     at = datetime.now(UTC)
                     gap, self._gap = self._gap, False
                     self.states, expiry, events = await self._job(
-                        partial(self._take_snapshot, reports, at, gap)
+                        partial(self._take_snapshot, reports, at, gap, self._policy_samples(at))
                     )
                     self.error = None
                     for scope, event in events:
