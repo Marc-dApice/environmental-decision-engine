@@ -298,54 +298,6 @@ function showArbitration(parent, arbitration, heading = "Final shadow recommenda
   parent.append(section);
 }
 
-function showSmartAc(parent, snapshot, document, zoneId = null) {
-  if (!snapshot || !document || snapshot.schema_version !== 1 ||
-      snapshot.revision !== document.revision || snapshot.action_sent !== false) return false;
-  const section = element("section", null, "smart-ac-shadow");
-  const demand = snapshot.demand;
-  const fmt = (value, unit = "") => value == null ? "Unavailable" : String(value) + unit;
-  section.append(element("h3", "Smart AC shadow plan"),
-    element("p", "Demand protection: " + demand.stage.replaceAll("_", " ")),
-    element("p", "Reason: " + demand.reason.replaceAll("_", " ")),
-    element("p", "Battery SOC: " + fmt(demand.battery_soc, "%") + " · Runtime: " +
-      fmt(demand.battery_runtime_hours, " h") + " · Remaining demand window: " +
-      fmt(demand.demand_remaining_minutes, " min")),
-    element("p", "Effective home setpoint: " + fmt(demand.effective_setpoint, " °C") +
-      " · Variance: " + fmt(demand.effective_variance, " °C")),
-    element("p", "Recommendation only. No thermostat, compressor or damper command is sent."));
-  showArbitration(section, demand.arbitration, "Cooling permission");
-  const zones = (snapshot.zones ?? []).filter(item => zoneId == null || item.zone_id === zoneId);
-  for (const row of zones) {
-    const card = element("section", null, "trace-node");
-    card.append(element("h4", row.zone_id.replaceAll("_", " ")),
-      element("p", "Zone range: " + (row.lower == null || row.upper == null ? "Unavailable" :
-        fmt(row.lower, "°C") + " to " + fmt(row.upper, "°C"))),
-      element("p", "Requested offset: " + fmt(row.requested_offset, " °C") +
-        " · Applied offset: " + fmt(row.effective_offset, " °C")),
-      element("p", "Selectable offset: " + fmt(row.selectable_min, " °C") +
-        " to " + fmt(row.selectable_max, " °C")),
-      element("p", "Comfort priority: " + fmt(row.rank) + " · " + (row.reason ?? "").replaceAll("_", " ")));
-    if (row.reset_requested) card.append(element("p", "Day-to-night reset applied to shadow policy."));
-    showArbitration(card, row.arbitration, "Zone recommendation");
-    section.append(card);
-  }
-  const domain = (document.domains ?? []).find(item => item.identifier === "smart_ac");
-  const relevant = new Set(Object.values(domain?.settings?.inputs ?? {}));
-  for (const binding of domain?.settings?.zones ?? []) {
-    if (zoneId == null || binding.id === zoneId)
-      for (const value of Object.values(binding.inputs ?? {})) relevant.add(value);
-  }
-  const trace = element("details");
-  trace.append(element("summary", "Resolved input evidence"),
-    dataTable(["Input", "Value", "Source", "Observed", "Valid until"],
-      Object.entries(snapshot.evidence ?? {}).filter(([id]) => relevant.has(id))
-        .map(([id,item]) => [id, fmt(item.value), item.source ?? "Unavailable",
-          item.observed_at ?? "Not recorded", item.valid_until ?? "Unavailable"])));
-  section.append(trace);
-  parent.append(section);
-  return true;
-}
-
 function showRuleDecisions(diagram, declarations, decisions) {
   if (!decisions.length) {
     diagram.append(element("p", declarations.length
@@ -846,7 +798,11 @@ class EDEMonitoringPanel extends HTMLElement {
       this.#main.append(element("p", "Loading rule inputs. Use Refresh if they do not appear."));
       return;
     }
-    showSmartAc(this.#main, this.#status.smart_ac, doc);
+    if (this.#status.external_domain_review_required?.length) {
+      this.#main.append(element("p", "External application configuration requires review: " +
+        this.#status.external_domain_review_required.join(", ") +
+        ". Settings retained; no application policy is executed by EDE."));
+    }
     const rules = doc.rules ?? [];
     if (!this.#ruleDraft || (!this.#ruleDraft.dirty && !this.#ruleDraft.editId &&
         this.#ruleDraft.baseRevision !== doc.revision)) {
@@ -1344,8 +1300,7 @@ class EDEMonitoringPanel extends HTMLElement {
   #showTrace() {
     this.#main.append(element("p",
       "Follow a published output back to the mappings and Home Assistant readings that feed it. This view does not change configuration or control devices."));
-    const outputs = (this.#status.entities ?? []).filter(item => item.owner === "source_manager" ||
-      (item.owner === "rule_manager" && item.logical_input.startsWith("smart_ac.range.")));
+    const outputs = (this.#status.entities ?? []).filter(item => item.owner === "source_manager");
     if (!outputs.length) {
       this.#main.append(element("p", "No source-manager outputs are available to trace."));
       return;
@@ -1367,12 +1322,6 @@ class EDEMonitoringPanel extends HTMLElement {
     const draw = () => {
       const selected = outputs.find(item => item.logical_input === select.value);
       diagram.replaceChildren();
-      if (selected?.owner === "rule_manager") {
-        if (!showSmartAc(diagram, this.#status.smart_ac, this.#traceDocument,
-            selected.logical_input.replace("smart_ac.range.", "")))
-          diagram.append(element("p", "Waiting for matching Smart AC snapshot."));
-        return;
-      }
       const model = outputTrace(this.#status, this.#traceDocument, selected);
       if (!model) {
         diagram.append(element("p", "Waiting for matching configuration and monitoring data. Refresh if needed."));

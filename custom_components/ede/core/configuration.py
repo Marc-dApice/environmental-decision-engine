@@ -26,8 +26,6 @@ from .contracts import (
     SourceSelectionPolicy,
 )
 from .dependencies import validate_feedback
-from .domains.smart_ac import DOMAIN as SMART_AC_DOMAIN
-from .domains.smart_ac import parse_smart_ac
 from .errors import ConfigurationError, ContractError
 from .identifiers import validate_domain, validate_entity_id
 from .json_value import FrozenJsonArray, FrozenJsonObject, freeze_json, thaw_json
@@ -858,9 +856,6 @@ def load_configuration(
         registered_references=references,
     )
     _validate_semantics(configuration)
-    for domain in configuration.domains:
-        if domain.identifier == SMART_AC_DOMAIN and domain.enabled:
-            parse_smart_ac(thaw_json(domain.settings), configuration.logical_inputs)
     calculation_order(
         configuration.logical_inputs, configuration.source_mappings, configuration.calculated_inputs
     )

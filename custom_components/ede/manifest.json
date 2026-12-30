@@ -1,7 +1,7 @@
 {
   "domain": "ede",
   "name": "Environmental Decision Engine",
-  "after_dependencies": ["mqtt", "network"],
+  "after_dependencies": ["network"],
   "codeowners": ["@Marc-dApice"],
   "config_flow": true,
   "dependencies": ["http", "panel_custom", "persistent_notification", "websocket_api"],
@@ -10,6 +10,6 @@
   "iot_class": "calculated",
   "issue_tracker": "https://github.com/Marc-dApice/environmental-decision-engine/issues",
   "requirements": [],
-  "version": "0.1.0-alpha.21"
+  "version": "0.1.0-alpha.22"
 }
 

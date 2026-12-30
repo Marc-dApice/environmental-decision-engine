@@ -332,6 +332,15 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
                 return response["result"]
 
             payload = document()
+            generic_boundary = module.EDE_VERSION == "0.1.0-alpha.22"
+            if generic_boundary:
+                payload["domains"] = [
+                    {
+                        "identifier": "external_example",
+                        "enabled": True,
+                        "settings": {"legacy": {"value": 1}},
+                    }
+                ]
             payload["rules"] = [
                 {
                     "id": "review_canopy",
@@ -390,6 +399,44 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
             assert trace_decision["evidence"][0]["mapping_id"] == "source.primary"
             assert trace_decision["evidence"][0]["observation_id"]
             assert trace_decision["action_sent"] is False
+            if generic_boundary:
+                from custom_components.ede.consumer_api import async_read_snapshot
+
+                exact = await async_read_snapshot(
+                    hass,
+                    entry_id=entry.entry_id,
+                    expected_revision=preview["revision"],
+                    logical_inputs=("custom.canopy",),
+                )
+                row = exact.reading("custom.canopy")
+                assert row.value == 20 and row.eligible_at(exact.captured_at) == 20
+                assert row.source_entity == PRIMARY and row.valid_until is not None
+                assert row.eligible_at(row.valid_until) is None
+                for rev, inputs in (
+                    ("wrong", ("custom.canopy",)),
+                    (preview["revision"], ("custom.unknown",)),
+                    (preview["revision"], ("custom.canopy", "custom.canopy")),
+                ):
+                    try:
+                        await async_read_snapshot(
+                            hass,
+                            entry_id=entry.entry_id,
+                            expected_revision=rev,
+                            logical_inputs=inputs,
+                        )
+                    except ValueError:
+                        pass
+                    else:
+                        raise AssertionError("Invalid external consumer scope accepted")
+                stat = await call("status")
+                assert stat["external_domain_review_required"] == ["external_example"]
+                assert entry.options["document"]["domains"] == payload["domains"]
+                assert "smart_ac" not in stat
+                assert hass.services.async_services().get("ede", {}) == {}
+                print(
+                    "Verified generic read-only snapshot scope/expiry and opaque legacy settings",
+                    flush=True,
+                )
             print("Verified runtime shadow rule and exact source evidence", flush=True)
             await wait_for(
                 lambda: hass.states.is_state("sensor.ede_sm_custom_dlabel", "sample"),
@@ -601,6 +648,7 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
                     "0.1.0-alpha.19",
                     "0.1.0-alpha.20",
                     "0.1.0-alpha.21",
+                    "0.1.0-alpha.22",
                 ):
                     updated = saved["rules"][1]
                     assert updated["clauses"][0]["when"][0]["value"] == 999
@@ -1456,6 +1504,7 @@ async def main(archive: Path, browser: bool) -> None:
                     "0.1.0-alpha.19",
                     "0.1.0-alpha.20",
                     "0.1.0-alpha.21",
+                    "0.1.0-alpha.22",
                 ):
                     assert saved_rule.clauses[0].when[0].value == 999
                     assert saved_rule.priority == 10

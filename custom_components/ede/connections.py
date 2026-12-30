@@ -12,7 +12,6 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from homeassistant.components.network import async_get_adapters
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .core.configuration import EDEConfiguration
@@ -20,8 +19,6 @@ from .core.connections import IncomingInputs, LocalReading
 from .core.errors import ContractError
 from .core.mapped_exchange import LocalMappedOffer
 from .core.normalization import SourceReport
-from .core.peer_display import DisplayReading
-from .passive_mqtt_display import PassiveMQTTDisplay
 from .peer_identity import certificate_info, open_store, server_certificate
 from .peer_lan import LANListener, check_peer_address, local_network, pull_mapped_peer, pull_peer
 from .peer_mapped_native import NativeMappedCoordinator
@@ -58,10 +55,6 @@ class Connections:
         self.lock = asyncio.Lock()
         self.task: asyncio.Task[None] | None = None
         self.error: str | None = None
-        self.passive_display = PassiveMQTTDisplay(self.hass)
-        self.display: dict[UUID, tuple[DisplayReading, ...]] = {}
-        self.display_export: frozenset[UUID] = frozenset()
-        self.display_import: dict[UUID, frozenset[str]] = {}
 
     def install_isolated_mapped(self, coordinator: NativeMappedCoordinator) -> None:
         """Test/isolated provisioning hook only; never an admin or automatic migration path."""
@@ -133,107 +126,16 @@ class Connections:
         network = local_network(address, adapters)
         self.local = project_local(self.hass, self.runtime.document, self.store.identity)
         listener = None
-        settings = self.runtime.entry.options.get("passive_display", {})
-        bindings: object = None
-        self.display_export = frozenset()
-        self.display_import = {}
-        try:
-            if not isinstance(settings, dict) or set(settings) - {
-                "bindings",
-                "export_peers",
-                "import_inputs",
-            }:
-                raise ContractError("invalid passive display settings")
-            export_peers = settings.get("export_peers", [])
-            import_inputs = settings.get("import_inputs", {})
-            if (
-                not isinstance(export_peers, list)
-                or len(export_peers) > 32
-                or not all(isinstance(v, str) for v in export_peers)
-            ):
-                raise ContractError("invalid explicit export peers")
-            if not isinstance(import_inputs, dict) or len(import_inputs) > 32:
-                raise ContractError("invalid explicit import peers")
-            for k, vals in import_inputs.items():
-                if (
-                    not isinstance(k, str)
-                    or not isinstance(vals, list)
-                    or len(vals) > 32
-                    or not all(
-                        isinstance(v, str)
-                        and v.startswith("ede_input.")
-                        and not v.startswith("ede_input.peer_")
-                        for v in vals
-                    )
-                ):
-                    raise ContractError("invalid explicit import scope")
-            self.display_export = frozenset(UUID(x) for x in export_peers)
-            self.display_import = {UUID(k): frozenset(v) for k, v in import_inputs.items()}
-            if any(x.version != 4 for x in (*self.display_export, *self.display_import)):
-                raise ContractError("invalid peer identity")
-            bindings = settings.get("bindings") if port else None
-            if bindings:
-                from .passive_mqtt_display import Binding
-
-                peers = await asyncio.to_thread(self.store.overview)
-                grants = {
-                    UUID(str(peer["peer_id"])): set(cast(list[str], peer["shared_input_ids"]))
-                    for peer in peers
-                    if peer["sharing"]
-                }
-                if (
-                    not isinstance(bindings, list)
-                    or not self.display_export
-                    or not self.display_export <= grants.keys()
-                ):
-                    raise ContractError("passive display needs explicit already-shared export peer")
-                approved_ids = {Binding.from_config(row).input_id for row in bindings}
-                if any(not approved_ids <= grants[peer] for peer in self.display_export):
-                    raise ContractError("display topic is outside exact prior share scope")
-                registry_ids = {
-                    r["identifier"]: r["registry_id"]
-                    for r in cast(
-                        list[dict[str, str]],
-                        self.runtime.document.to_dict().get("registered_inputs", []),
-                    )
-                    if r.get("registry_id")
-                }
-                await self.passive_display.start(bindings, self.local, registry_ids)
-        except (
-            ImportError,
-            KeyError,
-            OSError,
-            ContractError,
-            HomeAssistantError,
-            ValueError,
-            TypeError,
-        ):
-            # Optional configuration failure cannot disable the existing raw/mapped connection.
-            self.passive_display.stop()
-            bindings = None
-            self.display_export = frozenset()
-            self.display_import = {}
         if port:
             context, pem, pin = await asyncio.to_thread(server_certificate, self.directory, address)
             listener = LANListener(
                 self.store,
                 network,
                 lambda: self.local,
-                display_readings=(
-                    lambda peer: self.passive_display.snapshot()
-                    if peer in self.display_export
-                    else ()
-                )
-                if bindings
-                else None,
                 mapped_store=self.mapped.store if self.mapped is not None else None,
                 mapped_offers=(lambda: self.mapped_local) if self.mapped is not None else None,
             )
-            try:
-                await listener.start(port, context)
-            except BaseException:
-                self.passive_display.stop()
-                raise
+            await listener.start(port, context)
             self.certificate, self.fingerprint = pem, pin
         self.network, self.listener, self.port = network, listener, port
         self.hass.data.setdefault(_ACTIVE, {})[self.runtime.entry.entry_id] = (address, port)
@@ -255,8 +157,6 @@ class Connections:
         if disable:
             self.hass.data.get(_ACTIVE, {}).pop(self.runtime.entry.entry_id, None)
         self.network = None
-        self.passive_display.stop()
-        self.display = {}
         self.accepted = {}
         self.local = ()
         self.clear_mapped_local()
@@ -280,7 +180,6 @@ class Connections:
                 # Never include private payloads, endpoints or credentials in logs.
                 self.error = "Connection refresh failed; imported inputs withheld"
                 self.accepted = {}
-                self.display = {}
                 self.local = ()
                 self.clear_mapped_local()
                 self._mapped_link_current = False
@@ -295,10 +194,6 @@ class Connections:
         self.local = project_local(self.hass, self.runtime.document, self.store.identity)
         self.refresh_mapped_local()
         peers = await asyncio.to_thread(self.store.overview)
-        current_receiving = {UUID(str(row["peer_id"])) for row in peers if row["receiving"]}
-        self.display = {
-            peer: rows for peer, rows in self.display.items() if peer in current_receiving
-        }
         if not any(row["receiving"] for row in peers):
             self.accepted = {}
             self._mapped_link_current = False
@@ -312,22 +207,8 @@ class Connections:
         async def fetch(row: dict[str, object]) -> None:
             if row["receiving"]:
                 async with semaphore:
-                    peer = UUID(str(row["peer_id"]))
-                    try:
-                        records = await pull_peer(
-                            session, store, peer, network, display=peer in self.display_import
-                        )
-                    except (PeerTransportError, ContractError, PermissionError):
-                        self.display.pop(peer, None)
-                    else:
-                        allowed = self.display_import.get(peer, frozenset())
-                        valid = []
-                        for record in records:
-                            if record.input_id in allowed and await asyncio.to_thread(
-                                store.approved, peer, record.input_id, record.spec_revision
-                            ):
-                                valid.append(record)
-                        self.display[peer] = tuple(valid)
+                    with suppress(PeerTransportError, ContractError, PermissionError):
+                        await pull_peer(session, store, UUID(str(row["peer_id"])), network)
 
         await asyncio.gather(*(fetch(row) for row in peers))
         self.accepted = await asyncio.to_thread(self._collect)
@@ -402,10 +283,6 @@ class Connections:
             "peers": peers,
             "local_inputs": [row.reading.spec.to_wire() for row in local],
             "error": self.error,
-            "display_only": {
-                str(peer): [record.present(datetime.now(UTC)) for record in records]
-                for peer, records in self.display.items()
-            },
             **mapped_info,
         }
 
@@ -465,7 +342,6 @@ class Connections:
                 self.runtime._wake()
                 return result
             peer = UUID(str(data["peer_id"]))
-            self.display.pop(peer, None)
             if action in {"pair_export", "pair_import"} and (
                 not isinstance(data.get("name"), str)
                 or not data["name"].strip()

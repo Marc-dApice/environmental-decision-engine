@@ -41,7 +41,6 @@ from homeassistant.helpers.event import (
 from .assurance_publication import describe_assurance, project_assurance
 from .connections import Connections
 from .core.assurance import Assurance
-from .core.components import Component
 from .core.configuration import EDEConfiguration, load_configuration
 from .core.consumer import (
     CONSUMER_API_VERSION,
@@ -50,19 +49,10 @@ from .core.consumer import (
     project_consumer_reading,
 )
 from .core.contracts import DataType, MeasurementKind, SourceMapping
-from .core.domains.smart_ac import (
-    DOMAIN as SMART_AC_DOMAIN,
-)
-from .core.domains.smart_ac import (
-    SmartACMemory,
-    evaluate_smart_ac,
-    parse_smart_ac,
-)
 from .core.errors import ConfigurationError, ContractError
 from .core.health import SourceIdentity
 from .core.history import HistoryError, HistoryRecord, from_us, utc_us
 from .core.incidents import INCIDENT_EVENT, NotificationEvent, Severity
-from .core.json_value import thaw_json
 from .core.mapped_exchange import LocalMappedOffer
 from .core.normalization import ReportIssue, SourceReport, normalize_report
 from .core.observation import ObservationStatus
@@ -84,7 +74,6 @@ from .publication import (
     project_state,
 )
 from .simulation import Fault, Trial
-from .smart_ac_publication import describe_smart_ac, project_smart_ac
 
 DOMAIN = "ede"
 CONF_DOCUMENT = "document"
@@ -148,10 +137,7 @@ def describe_configuration(
             ) is not None and registered.platform == DOMAIN:
                 raise ConfigurationError("$.source_mappings", "Dependency contains an EDE output")
     assurance = describe_assurance(document, entry.entry_id)
-    other = (
-        *tuple(item.descriptor for item in assurance),
-        *describe_smart_ac(document, entry.entry_id),
-    )
+    other = (*tuple(item.descriptor for item in assurance),)
     return (
         *prepare_publication(
             document, entry.entry_id, other_outputs=other, retained_signatures=_retained(entry)
@@ -285,22 +271,6 @@ class Runtime:
         self._closed = False
         self._monitor: Assurance | None = None
         self._decisions: tuple[ShadowDecision, ...] = ()
-        smart_ac = next(
-            (
-                item
-                for item in self.document.domains
-                if item.identifier == SMART_AC_DOMAIN and item.enabled
-            ),
-            None,
-        )
-        self._smart_ac_config = (
-            parse_smart_ac(thaw_json(smart_ac.settings), self.document.logical_inputs)
-            if smart_ac is not None
-            else None
-        )
-        self._smart_ac_memory = SmartACMemory()
-        self._smart_ac_result: dict[str, object] | None = None
-
         self._trial: Trial | None = None
         self._recent: dict[str, tuple[SourceReport, Evidence]] = {}
         self._report_times: dict[str, datetime] = {}
@@ -527,24 +497,12 @@ class Runtime:
         if self._clock >= self._next_cleanup:
             monitor.store.prune(self._clock)
             self._next_cleanup = self._clock + timedelta(hours=1)
-        if self._smart_ac_config is not None:
-            self._smart_ac_result = evaluate_smart_ac(
-                self._smart_ac_config,
-                monitor.result,
-                self._clock,
-                self.document.revision,
-                self.zone,
-                self._smart_ac_memory,
-            )
-
         outputs = {item.descriptor.unique_id: item for item in self.outputs}
         states = {
             desc.unique_id: project_assurance(
                 outputs[desc.unique_id], monitor, self._clock, self.zone
             )
             if desc.unique_id in outputs
-            else project_smart_ac(desc, self._smart_ac_result)
-            if desc.owner is Component.RULE_MANAGER
             else project_state(desc, monitor.result(desc.logical_input, desc.eligibility_profile))
             for desc in self.descriptors
         }
@@ -881,11 +839,11 @@ class Runtime:
             "through": at.isoformat(),
             "shadow_decisions": [result.to_dict() for result in self._decisions],
             "output_arbitrations": [result.to_dict() for result in arbitrate(self._decisions)],
-            **(
-                {"smart_ac": self._smart_ac_result}
-                if getattr(self, "_smart_ac_result", None) is not None
-                else {}
-            ),
+            # Legacy opaque domain settings are retained for explicit migration.
+            # The generic engine does not silently invoke application-specific policy.
+            "external_domain_review_required": [
+                item.identifier for item in self.document.domains if item.enabled
+            ],
             "sources": sources,
             "inputs": [
                 {
