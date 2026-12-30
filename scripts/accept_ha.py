@@ -599,6 +599,7 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
                     "0.1.0-alpha.16",
                     "0.1.0-alpha.17",
                     "0.1.0-alpha.19",
+                    "0.1.0-alpha.20",
                 ):
                     updated = saved["rules"][1]
                     assert updated["clauses"][0]["when"][0]["value"] == 999
@@ -1452,6 +1453,7 @@ async def main(archive: Path, browser: bool) -> None:
                     "0.1.0-alpha.16",
                     "0.1.0-alpha.17",
                     "0.1.0-alpha.19",
+                    "0.1.0-alpha.20",
                 ):
                     assert saved_rule.clauses[0].when[0].value == 999
                     assert saved_rule.priority == 10

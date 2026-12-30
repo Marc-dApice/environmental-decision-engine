@@ -1,3 +1,10 @@
+# EDE v0.1.0-alpha.20 - unpublished candidate
+
+This candidate combines a narrow raw-wire compatibility correction with explicit typed source transforms and opt-in mapped-peer exchange. The ordinary unmarked peer store remains v1 only. No device service, control adapter, actuator permission or remote management is added. Existing owner-policy snapshot and physical report freshness semantics are unchanged. A receiver-only pilot requires a separately reviewed copy migration and backup; rollback is allowed only while mapped state remains unused.
+
+## Acceptance
+Local and hosted gates must complete against the exact immutable archive before release. See the test suite, native Core acceptance and compatibility documentation.
+
 # EDE v0.1.0-alpha.19 - unpublished candidate
 
 Alpha19 is reserved for the small Alpha17-compatible owner-policy snapshot fix;

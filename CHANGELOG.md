@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.0-alpha.20 (unpublished candidate)
+
+- Preserve exact whole-second v1 raw-share durations without rounding fractional settings.
+- Allow explicit reviewed categorical-to-boolean source transforms; unknown, unavailable and unmapped values remain invalid, with original timestamps retained.
+- Add dormant Phase2 mapped exchange with review, revocation, per-peer scope, and explicit receive-only pilot marker; v1 remains unchanged by default.
+- Retain Alpha19 owner policy snapshots without promoting physical cache or owner snapshots as direct mapped evidence.
+
+
 ## 0.1.0-alpha.19 (unpublished owner-policy snapshot candidate)
 
 - Opt-in sampling only for registry-pinned, semantically reviewed native HA owner

@@ -46,9 +46,13 @@ The runtime had no source conversion or native entities in Milestone A.
 - `conflict_policy` is `prefer_priority` by default or `withhold`. Numeric values disagree when
   their absolute difference exceeds `conflict_tolerance` in canonical units. A tolerance of
   zero checks exact equality. Boolean, categorical and text comparisons use exact equality.
-- `categorical_mapping` is a case-sensitive object from source tokens to logical options.
-  Unmapped tokens can match an allowed value exactly. Invalid mappings or unknown categories
-  cannot produce an available value.
+- For categorical readings, `categorical_mapping` is a case-sensitive object from source
+  tokens to declared logical options. Unmapped tokens can match an allowed category exactly.
+  For Boolean readings, an explicitly nonempty mapping is an exhaustive reviewed transformation:
+  only specified source tokens may map to the strings `true` and `false`; unknown, unavailable,
+  none, null, unspecified tokens and non-string observations are rejected, never coerced.
+  Existing Boolean mappings with an empty mapping retain their original behavior. The source
+  evidence timestamp is preserved; the transformation does not turn a cache read into a report.
 - Unitless inputs require unitless reports. Equal named units are accepted. The built-in
   dimension table converts Celsius, Fahrenheit and Kelvin, common power units and
   Wh/kWh/MWh. A non-identity v1 multiplier or offset is the complete explicit conversion to

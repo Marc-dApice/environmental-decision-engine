@@ -192,3 +192,21 @@ Incompatible version, identity, schema or existing destination fail closed. An
 actual rollback after live activity must additionally fence any post-backup
 watermarks and credentials, remove new mapped bindings and require owner re-pair
 review; this is not a live recovery utility.
+
+
+### Explicit receive-only normal-store pilot
+
+An ordinary unmarked store remains v1 only. The owner-reviewed copy migration
+requires the selected entry to be unloaded and its peer transport stopped.
+Use the exact existing identity and a new exclusive backup path, verify the
+old v1 schema and all raw rows before atomically adding empty mapped tables.
+The normal receive-only marker cannot enable a listener or mapped export.
+Network-disabled cold start is unchanged; raw peer receipt may be restored
+only after separate approval and exact existing pinned identity verification.
+
+Before any mapped operation, rollback_unactivated removes only the empty
+v2 tables and marker; it preserves the latest raw state, credentials and
+replay sequence rather than restoring older security state. It rejects
+any persistent mapped activity. Recovery after activity requires an
+independently reviewed coordinated rollback and fresh scoped pairing.
+No physical or remote device service is implemented by this protocol.
