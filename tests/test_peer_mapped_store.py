@@ -3,6 +3,7 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import cast
 from uuid import UUID
 
 import pytest
@@ -441,3 +442,29 @@ def test_stale_generation_fence_and_bounded_export(
     assert store.report(A, LOGICAL, now=t(1)) is not None
     with pytest.raises(ContractError):
         store.enable_export(A, frozenset(f"custom.test_{i}" for i in range(MAX_READINGS + 1)))
+
+
+def test_active_binding_required_and_edit_invalidates_review(
+    paired: tuple[PeerStore, MappedPeerStore, str, str],
+) -> None:
+    base, store, _, pin = paired
+    store.enable(A)
+    item = offer()
+    receive(store, pin, 1, 0, item)
+    plan = store.accept(
+        A, LOGICAL, item.spec.revision, destination="mapped", maximum_age=120, now=t(0)
+    )
+    cfg = load_configuration({"schema_version": 1, "revision": "receiver"})
+    active = plan.stage(cfg)
+    assert store.report_bound(A, LOGICAL, active=active, now=t(0)) is None
+    store.activate(plan, previous=cfg, activated=active, now=t(0))
+    assert store.report_bound(A, LOGICAL, active=active, now=t(1)) is not None
+    raw = active.to_dict()
+    raw["revision"] = "unrelated-edit"
+    for row in cast(list[dict[str, object]], raw["registered_inputs"]):
+        row["display_name"] = "Local rename"
+    changed = load_configuration(raw)
+    assert store.report_bound(A, LOGICAL, active=changed, now=t(1)) is not None
+    # Missing live configuration must revoke local acceptance rather than just hide it.
+    assert store.report_bound(A, LOGICAL, active=cfg, now=t(1)) is None
+    assert MappedPeerStore(base).report_bound(A, LOGICAL, active=active, now=t(2)) is None

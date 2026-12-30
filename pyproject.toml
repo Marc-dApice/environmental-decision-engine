@@ -57,6 +57,7 @@ source = [
   "custom_components.ede.peer_store",
   "custom_components.ede.peer_mapped_store",
   "custom_components.ede.peer_mapped_projection",
+  "custom_components.ede.peer_mapped_binding",
   "custom_components.ede.peer_transport",
 ]
 

@@ -27,6 +27,7 @@ from .core.mapped_exchange import (
 )
 from .core.normalization import SourceReport
 from .core.observation import ObservationStatus, require_aware
+from .peer_mapped_binding import binding_matches
 from .peer_store import MAX_SEQUENCE, PeerRateLimited, PeerStore, _digest, _token
 
 MAX_CHECKPOINT = MAX_BYTES * 4
@@ -360,6 +361,27 @@ class MappedPeerStore:
     def report(self, peer: UUID, logical: str, *, now: datetime) -> SourceReport | None:
         try:
             with self._model(peer, now) as (_, model):
+                return model.report(peer, logical, now=now)
+        except PermissionError:
+            return None
+
+    def report_bound(
+        self, peer: UUID, logical: str, *, active: EDEConfiguration, now: datetime
+    ) -> SourceReport | None:
+        """Native consumer must supply the current actually activated configuration.
+
+        If an approved binding is edited or removed, require fresh review rather
+        than restoring automatic authority when the old configuration returns.
+        """
+        try:
+            with self._model(peer, now) as (db, model):
+                plan = model._approved.get((peer, logical))
+                if plan is None:
+                    return None
+                if not binding_matches(plan, active):
+                    model.reject(peer, logical)
+                    self._save(db, peer, model)
+                    return None
                 return model.report(peer, logical, now=now)
         except PermissionError:
             return None
