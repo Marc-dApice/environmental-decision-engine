@@ -1,0 +1,384 @@
+"""Isolated durable Phase 2 store; no HA configuration or listener changes.
+
+An additive local store keeps v2 sequence, evidence watermarks and reviewed
+import plans separate from the existing v1 wire/approval records. Pairing
+rotation/revocation fails closed; no automatic enrolment or migration.
+"""
+
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from datetime import datetime, timedelta
+from hmac import compare_digest
+from json import dumps, loads
+from sqlite3 import Connection, OperationalError
+from typing import Any
+from uuid import UUID
+
+from .core.configuration import EDEConfiguration
+from .core.connections import MAX_BYTES, MAX_READINGS, _integer
+from .core.errors import ContractError
+from .core.identifiers import validate_dotted_identifier
+from .core.mapped_exchange import (
+    ImportPlan,
+    LocalMappedOffer,
+    MappedInbox,
+    MappedOffer,
+    build_mapped_snapshot,
+)
+from .core.normalization import SourceReport
+from .core.observation import ObservationStatus, require_aware
+from .peer_store import MAX_SEQUENCE, PeerRateLimited, PeerStore, _digest, _token
+
+MAX_CHECKPOINT = MAX_BYTES * 4
+
+
+class MappedPeerStore:
+    """Explicitly provision only in a disposable PeerStore (no live migration)."""
+
+    def __init__(self, base: PeerStore) -> None:
+        if not base.isolated:
+            raise ContractError("mapped receiver candidate is isolated-only")
+        self.base = base
+        try:
+            with base._transaction() as db:
+                if db.execute("SELECT version FROM mapped_meta").fetchall() != [(1,)]:
+                    raise ContractError("mapped checkpoint schema mismatch")
+        except OperationalError as exc:
+            raise ContractError("mapped receiver not provisioned") from exc
+
+    @classmethod
+    def provision(cls, base: PeerStore) -> MappedPeerStore:
+        if not base.isolated:
+            raise ContractError("mapped receiver candidate is isolated-only")
+        with base._transaction() as db:
+            db.execute("CREATE TABLE mapped_meta(version INTEGER NOT NULL)")
+            db.execute("INSERT INTO mapped_meta VALUES (1)")
+            db.execute("""CREATE TABLE mapped_receive (
+                peer TEXT PRIMARY KEY REFERENCES peer(id),
+                pull_version INTEGER NOT NULL, enabled INTEGER NOT NULL,
+                sequence INTEGER NOT NULL DEFAULT 0,
+                checkpoint BLOB NOT NULL
+            )""")
+            db.execute("""CREATE TABLE mapped_export (
+                peer TEXT PRIMARY KEY REFERENCES peer(id),
+                export_hash TEXT NOT NULL,
+                enabled INTEGER NOT NULL,
+                sequence INTEGER NOT NULL DEFAULT 0,
+                shares TEXT NOT NULL
+            )""")
+        return cls(base)
+
+    def enable_export(self, peer: UUID, shares: frozenset[str]) -> None:
+        """Explicit v2 sharing; v1 shares remain unchanged."""
+        if len(shares) > MAX_READINGS:
+            raise ContractError("too many mapped shares")
+        for logical in shares:
+            validate_dotted_identifier(logical)
+            if logical.startswith(("ede_input.", "custom.remote_mapped_")):
+                raise ContractError("only local mapped identities may be shared")
+        with self.base._transaction() as db:
+            pair = db.execute("SELECT export_hash FROM peer WHERE id=?", (str(peer),)).fetchone()
+            if pair is None or pair[0] is None:
+                raise PermissionError("mapped export has no base pairing")
+            prior = db.execute(
+                "SELECT sequence FROM mapped_export WHERE peer=?", (str(peer),)
+            ).fetchone()
+            seq = int(prior[0]) if prior else 0
+            db.execute(
+                "INSERT OR REPLACE INTO mapped_export VALUES (?,?,?,?,?)",
+                (str(peer), pair[0], 1, seq, dumps(sorted(shares))),
+            )
+
+    def export_snapshot(
+        self,
+        peer: UUID,
+        address: str,
+        token: str,
+        candidates: Callable[[], tuple[LocalMappedOffer, ...]],
+        *,
+        now: datetime,
+        allow_request: Callable[[], bool] = lambda: True,
+    ) -> bytes:
+        """Authenticate before reading the selected mapped outputs or allocating sequence."""
+        require_aware(now, "now")
+        try:
+            token_hash = _digest(_token(token))
+        except ContractError:
+            raise PermissionError("mapped peer authentication failed") from None
+        with self.base._transaction() as db:
+            row = db.execute(
+                """SELECT p.export_hash,p.export_ip,p.export_expires,
+                m.export_hash,m.enabled,m.sequence,m.shares FROM peer p
+                JOIN mapped_export m ON p.id=m.peer WHERE p.id=?""",
+                (str(peer),),
+            ).fetchone()
+            if (
+                row is None
+                or row[0] is None
+                or not compare_digest(row[0], token_hash)
+                or not compare_digest(row[0], row[3])
+                or not row[4]
+                or row[1] != address
+                or row[2] is None
+                or now >= datetime.fromisoformat(row[2])
+            ):
+                raise PermissionError("mapped peer authentication or v2 consent failed")
+            if not allow_request():
+                raise PeerRateLimited("mapped peer rate limited")
+            sequence = int(row[5]) + 1
+            if sequence > MAX_SEQUENCE:
+                raise ContractError("mapped sequence exhausted")
+            body = build_mapped_snapshot(
+                self.base.identity, peer, sequence, frozenset(loads(row[6])), candidates(), now=now
+            )
+            db.execute("UPDATE mapped_export SET sequence=? WHERE peer=?", (sequence, str(peer)))
+            return body
+
+    def revoke_export(self, peer: UUID) -> None:
+        with self.base._transaction() as db:
+            db.execute("UPDATE mapped_export SET enabled=0,shares='[]' WHERE peer=?", (str(peer),))
+
+    def _pair(self, db: Connection, peer: UUID) -> tuple[int, str]:
+        row = db.execute(
+            "SELECT pull_version,pin FROM peer WHERE id=? AND pull_token IS NOT NULL",
+            (str(peer),),
+        ).fetchone()
+        if row is None or not isinstance(row[1], str):
+            raise PermissionError("mapped peer is not paired")
+        return int(row[0]), row[1]
+
+    def enable(self, peer: UUID) -> None:
+        """Separate local v2 consent after the existing independently pinned pairing."""
+        with self.base._transaction() as db:
+            version, _ = self._pair(db, peer)
+            prior = db.execute(
+                "SELECT pull_version,enabled,sequence FROM mapped_receive WHERE peer=?",
+                (str(peer),),
+            ).fetchone()
+            if prior is not None and prior[0] == version and prior[1]:
+                return
+            seq = int(prior[2]) if prior is not None else 0
+            model = MappedInbox(self.base.identity)
+            model.enable(peer)
+            model._sequence[peer] = seq
+            db.execute(
+                "INSERT OR REPLACE INTO mapped_receive VALUES (?,?,?,?,?)",
+                (str(peer), version, 1, seq, self._dump(model, peer)),
+            )
+
+    @staticmethod
+    def _dump(model: MappedInbox, peer: UUID) -> bytes:
+        def plans(rows: dict[tuple[UUID, str], ImportPlan]) -> list[dict[str, object]]:
+            return [
+                {
+                    "logical": logical,
+                    "revision": plan.spec.revision,
+                    "destination": plan.destination,
+                    "age": plan.maximum_age,
+                    "approval": str(plan.approval_id),
+                }
+                for (owner, logical), plan in rows.items()
+                if owner == peer
+            ]
+
+        received = model._received.get(peer)
+        data = {
+            "received": received.isoformat() if received else None,
+            "offers": [
+                offer.to_wire() for (owner, _), offer in model._offers.items() if owner == peer
+            ],
+            "approved": plans(model._approved),
+            "pending": plans(model._pending),
+            "marks": [
+                [logical, rev, stamp.isoformat(), value, deadline.isoformat()]
+                for (owner, logical, rev), (stamp, value, deadline) in model._highwater.items()
+                if owner == peer
+            ],
+        }
+        payload = dumps(data, separators=(",", ":"), allow_nan=False).encode()
+        if len(payload) > MAX_CHECKPOINT:
+            raise ContractError("mapped checkpoint exceeds resource limit")
+        return payload
+
+    def _restore(self, peer: UUID, sequence: int, payload: bytes, now: datetime) -> MappedInbox:
+        require_aware(now, "now")
+        if len(payload) > MAX_CHECKPOINT or not 0 <= sequence <= 2**63 - 1:
+            raise ContractError("invalid mapped checkpoint")
+        model = MappedInbox(self.base.identity)
+        model.enable(peer)
+        model._sequence[peer] = sequence
+        try:
+            data: dict[str, Any] = loads(payload)
+            if set(data) != {"received", "offers", "approved", "pending", "marks"}:
+                raise ContractError("invalid checkpoint fields")
+            if any(
+                not isinstance(data[k], list) or len(data[k]) > MAX_READINGS
+                for k in ("offers", "approved", "pending", "marks")
+            ):
+                raise ContractError("invalid checkpoint size")
+            for raw in data["offers"]:
+                offer = MappedOffer.from_wire(raw, now=now)
+                key = (peer, offer.spec.logical_id)
+                if key in model._offers:
+                    raise ContractError("duplicate checkpoint offer")
+                model._offers[key] = offer
+            if data["received"] is not None:
+                received = datetime.fromisoformat(data["received"])
+                require_aware(received, "checkpoint receipt")
+                if received > now or not sequence:
+                    raise ContractError("invalid checkpoint receipt")
+                model._received[peer] = received
+
+            for kind, target in (("approved", model._approved), ("pending", model._pending)):
+                for raw in data[kind]:
+                    key = (peer, raw["logical"])
+                    spec = model._offers[key].spec
+                    approval = UUID(raw["approval"])
+                    if (
+                        key in model._approved
+                        or key in model._pending
+                        or spec.revision != raw["revision"]
+                        or raw["destination"] not in ("input", "mapped")
+                        or approval.version != 4
+                    ):
+                        raise ContractError("invalid checkpoint acceptance")
+                    target[key] = ImportPlan(
+                        peer, spec, raw["destination"], _integer(raw["age"]), approval
+                    )
+
+            for logical, rev, stamp, value, deadline in data["marks"]:
+                mark_key = (peer, logical, rev)
+                spec = model._offers[(peer, logical)].spec
+                observed, valid = datetime.fromisoformat(stamp), datetime.fromisoformat(deadline)
+                require_aware(observed, "checkpoint observation")
+                require_aware(valid, "checkpoint expiry")
+                if (
+                    mark_key in model._highwater
+                    or spec.revision != rev
+                    or not spec.value_spec.accepts(value)
+                    or not observed
+                    <= valid
+                    <= observed + timedelta(seconds=spec.value_spec.maximum_age_seconds)
+                    or observed > now
+                ):
+                    raise ContractError("invalid checkpoint evidence watermark")
+                model._highwater[mark_key] = (observed, value, valid)
+            for (owner, logical), offer in model._offers.items():
+                reading = offer.reading
+                if reading.status is ObservationStatus.AVAILABLE:
+                    mark = model._highwater.get((owner, logical, offer.spec.revision))
+                    if mark != (reading.observed_at, reading.value, offer.valid_until):
+                        raise ContractError("available checkpoint evidence missing watermark")
+        except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
+            raise ContractError("mapped checkpoint invalid; review required") from exc
+        return model
+
+    @contextmanager
+    def _model(self, peer: UUID, now: datetime) -> Iterator[tuple[Connection, MappedInbox]]:
+        with self.base._transaction() as db:
+            version, _ = self._pair(db, peer)
+            row = db.execute(
+                "SELECT pull_version,enabled,sequence,checkpoint FROM mapped_receive WHERE peer=?",
+                (str(peer),),
+            ).fetchone()
+            if row is None or row[0] != version or not row[1]:
+                raise PermissionError("mapped receiver not independently enabled")
+            yield db, self._restore(peer, int(row[2]), row[3], now)
+
+    def _save(self, db: Connection, peer: UUID, model: MappedInbox) -> None:
+        db.execute(
+            "UPDATE mapped_receive SET sequence=?,checkpoint=? WHERE peer=?",
+            (model._sequence.get(peer, 0), self._dump(model, peer), str(peer)),
+        )
+
+    def receive(
+        self, peer: UUID, payload: bytes, *, now: datetime, expected_pin: str, expected_version: int
+    ) -> None:
+        """Authenticated transport supplies the same pin and pairing version."""
+        failure: ContractError | None = None
+        with self._model(peer, now) as (db, model):
+            if self._pair(db, peer) != (expected_version, expected_pin):
+                raise PermissionError("mapped pairing changed")
+            try:
+                model.receive(payload, sender=peer, now=now)
+            except ContractError as exc:
+                # Persist link invalidation, even when payload/replay is rejected.
+                model.disconnect(peer)
+                failure = exc
+            self._save(db, peer, model)
+        if failure is not None:
+            raise failure
+
+    def pull_configuration(self, peer: UUID) -> tuple[str, str, str, str, int]:
+        """Trusted local transport only, with explicit current v2 receiving consent."""
+        with self.base._transaction() as db:
+            row = db.execute(
+                """SELECT p.endpoint,p.pull_token,p.certificate,p.pin,p.pull_version
+                FROM peer p JOIN mapped_receive m ON p.id=m.peer
+                WHERE p.id=? AND m.enabled=1 AND m.pull_version=p.pull_version""",
+                (str(peer),),
+            ).fetchone()
+            if row is None or any(value is None for value in row):
+                raise PermissionError("mapped receiving consent not active")
+            return str(row[0]), str(row[1]), str(row[2]), str(row[3]), int(row[4])
+
+    def offered(self, peer: UUID, *, now: datetime) -> tuple[MappedOffer, ...]:
+        with self._model(peer, now) as (_, model):
+            return tuple(offer for (owner, _), offer in model._offers.items() if owner == peer)
+
+    def accept(
+        self,
+        peer: UUID,
+        logical: str,
+        revision: str,
+        *,
+        destination: str,
+        maximum_age: int,
+        now: datetime,
+    ) -> ImportPlan:
+        with self._model(peer, now) as (db, model):
+            plan = model.accept(
+                peer, logical, revision, destination=destination, maximum_age=maximum_age, now=now
+            )
+            self._save(db, peer, model)
+            return plan
+
+    def activate(
+        self,
+        plan: ImportPlan,
+        *,
+        previous: EDEConfiguration,
+        activated: EDEConfiguration,
+        now: datetime,
+    ) -> None:
+        # This isolated reference verifies a supplied config. Native adapter must
+        # atomically commit its actual config, independently of this candidate.
+        with self._model(plan.peer, now) as (db, model):
+            model.activate(plan, previous=previous, activated=activated, now=now)
+            self._save(db, plan.peer, model)
+
+    def report(self, peer: UUID, logical: str, *, now: datetime) -> SourceReport | None:
+        try:
+            with self._model(peer, now) as (_, model):
+                return model.report(peer, logical, now=now)
+        except PermissionError:
+            return None
+
+    def disconnect(self, peer: UUID, *, now: datetime, expected_version: int) -> None:
+        with self._model(peer, now) as (db, model):
+            if self._pair(db, peer)[0] == expected_version:
+                model.disconnect(peer)
+                self._save(db, peer, model)
+
+    def revoke(self, peer: UUID) -> None:
+        # Disable regardless of current v1 pairing and retain replay sequence.
+        with self.base._transaction() as db:
+            row = db.execute(
+                "SELECT sequence FROM mapped_receive WHERE peer=?", (str(peer),)
+            ).fetchone()
+            if row is not None:
+                model = MappedInbox(self.base.identity)
+                db.execute(
+                    "UPDATE mapped_receive SET enabled=0,checkpoint=? WHERE peer=?",
+                    (self._dump(model, peer), str(peer)),
+                )

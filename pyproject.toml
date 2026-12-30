@@ -55,6 +55,7 @@ source = [
   "custom_components.ede.publication",
   "custom_components.ede.assurance_publication",
   "custom_components.ede.peer_store",
+  "custom_components.ede.peer_mapped_store",
   "custom_components.ede.peer_transport",
 ]
 

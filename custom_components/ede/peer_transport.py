@@ -5,6 +5,7 @@ HA's async HTTP helpers, verified LAN interface binding and lifecycle cleanup.
 """
 
 from collections.abc import Callable
+from contextlib import suppress
 from datetime import datetime
 from hashlib import sha256
 from hmac import compare_digest
@@ -19,9 +20,12 @@ from uuid import UUID
 
 from .core.connections import MAX_BYTES, LocalReading
 from .core.errors import ContractError
+from .core.mapped_exchange import LocalMappedOffer
+from .peer_mapped_store import MappedPeerStore
 from .peer_store import PeerRateLimited, PeerStore
 
 SNAPSHOT_PATH = "/ede/peers/v1/snapshot"
+MAPPED_PATH = "/ede/peers/v2/mapped"
 
 
 class PeerTransportError(ContractError):
@@ -103,6 +107,54 @@ def pull_once(store: PeerStore, peer: UUID, *, now: datetime) -> None:
             connection.close()
 
 
+def pull_once_mapped(store: MappedPeerStore, peer: UUID, *, now: datetime) -> None:
+    """Explicit v2 route; never attempts a downgrade or sends to another endpoint."""
+    origin, token, certificate, fingerprint, version = store.pull_configuration(peer)
+    route = urlsplit(origin)
+    if route.hostname != "127.0.0.1" or route.port is None:
+        raise PeerTransportError("isolated route required")
+    connection = None
+    try:
+        connection = _PinnedConnection(route.hostname, route.port, certificate, fingerprint)
+        connection.request(
+            "GET",
+            MAPPED_PATH,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "X-EDE-Receiver": str(store.base.identity),
+                "Accept": "application/json",
+                "Cache-Control": "no-store",
+                "Connection": "close",
+            },
+        )
+        with connection.getresponse() as response:
+            if response.status != 200:
+                raise PeerTransportError(f"mapped peer returned HTTP {response.status}")
+            length = response.getheader("Content-Length")
+            if (
+                response.getheader("Content-Type") != "application/json"
+                or response.getheader("Content-Encoding") not in (None, "identity")
+                or length is None
+                or not length.isdecimal()
+                or int(length) > MAX_BYTES
+            ):
+                raise PeerTransportError("invalid mapped response")
+            payload = response.read(MAX_BYTES + 1)
+            if len(payload) != int(length) or len(payload) > MAX_BYTES:
+                raise PeerTransportError("incomplete mapped response")
+        store.receive(peer, payload, now=now, expected_pin=fingerprint, expected_version=version)
+    except (OSError, HTTPException, ContractError, ValueError, PermissionError) as exc:
+        # A changed/revoked pairing already prevents use.
+        with suppress(ContractError, PermissionError):
+            store.disconnect(peer, now=now, expected_version=version)
+        if isinstance(exc, PeerTransportError):
+            raise
+        raise PeerTransportError("mapped exchange failed") from None
+    finally:
+        if connection is not None:
+            connection.close()
+
+
 class LoopbackPeerServer:
     """Explicit, bounded, single-worker TLS listener on 127.0.0.1 only."""
 
@@ -115,12 +167,21 @@ class LoopbackPeerServer:
         clock: Callable[[], datetime],
         *,
         minimum_interval: float = 0.0,
+        mapped_store: MappedPeerStore | None = None,
+        mapped_offers: Callable[[], tuple[LocalMappedOffer, ...]] | None = None,
     ) -> None:
         if not store.isolated:
             raise PeerTransportError("reference server is isolated-only")
         if minimum_interval < 0 or minimum_interval > 60:
             raise ValueError("invalid minimum interval")
-        last_seen: dict[UUID, float] = {}
+        if (mapped_store is None) != (mapped_offers is None) or (
+            mapped_store is not None
+            and (
+                mapped_store.base.path != store.path or mapped_store.base.identity != store.identity
+            )
+        ):
+            raise PeerTransportError("explicit same-store mapped provider required")
+        last_seen: dict[tuple[UUID, str], float] = {}
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
@@ -148,7 +209,11 @@ class LoopbackPeerServer:
                 self.close_connection = True
 
             def do_GET(self) -> None:
-                if self.path != SNAPSHOT_PATH:
+                if self.path != SNAPSHOT_PATH and not (
+                    self.path == MAPPED_PATH
+                    and mapped_store is not None
+                    and mapped_offers is not None
+                ):
                     self._reply(404)
                     return
                 if (
@@ -174,20 +239,35 @@ class LoopbackPeerServer:
 
                     def allow_request() -> bool:
                         tick = monotonic()
-                        if tick - last_seen.get(peer, -60.0) < minimum_interval:
+                        key = (peer, self.path)
+                        if tick - last_seen.get(key, -60.0) < minimum_interval:
                             return False
-                        last_seen[peer] = tick
+                        last_seen[key] = tick
                         return True
 
                     # Verify credentials and rate before reading any source or allocating sequence.
-                    payload = store.export_snapshot(
-                        peer,
-                        self.client_address[0],
-                        token,
-                        readings,
-                        now=clock(),
-                        allow_request=allow_request,
-                    )
+                    if (
+                        self.path == MAPPED_PATH
+                        and mapped_store is not None
+                        and mapped_offers is not None
+                    ):
+                        payload = mapped_store.export_snapshot(
+                            peer,
+                            self.client_address[0],
+                            token,
+                            mapped_offers,
+                            now=clock(),
+                            allow_request=allow_request,
+                        )
+                    else:
+                        payload = store.export_snapshot(
+                            peer,
+                            self.client_address[0],
+                            token,
+                            readings,
+                            now=clock(),
+                            allow_request=allow_request,
+                        )
                 except PeerRateLimited:
                     self._reply(429)
                     return

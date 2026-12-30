@@ -1,7 +1,7 @@
 # EDE Connections Phase 2: mapped-entity exchange
 
 Status: isolated portable candidate, not wired into the production or sandbox
-Home Assistant integration. No network listeners or live configuration changes.
+Home Assistant integration. Disposable loopback TLS listeners only; no live configuration changes.
 Target the existing Alpha 17 / HA Core 2026.12.2 and 2026.12.3 installation
 contract. Phase 1 distinct-host transport and registry registration remain
 independent; an actual fresh Phase 1 reading remains an acceptance gate.
@@ -81,12 +81,12 @@ candidate only; no service call, rule or equipment action is performed.
 1. Durable mapped shares, acceptance/activation transaction, sequences and
    high-water state in the existing peer store, bounded retention, generation
    fences, reboot/restore/revoke/credential expiry. Never treat a full DB restore
-   as a trustworthy replay reset; require re-pair. The in-memory prototype is
-   explicitly not production persistence.
+   as a trustworthy replay reset; require re-pair. The isolated durable checkpoint
+   is now tested; native config atomicity, backup and restore gate remain.
 2. Separate opt-in versioned mapped read route/capability on the existing
    encrypted LAN transport. No new network ports or automatic upgrade of v1
    peers. Existing v1 listener and raw share behavior byte-compatible; v2
-   credentials remain independently scoped and certificate-pinned. TLS negative,
+   is a separate opt-in bound to the same independently pinned per-peer credentials. TLS negative,
    unauthorized, mixed-version, one-to-many and many-to-one transport tests.
 3. Native HA worker snapshot integration: capture result and source evidence
    together after resolution, verify source registry/provenance, invalidate on
@@ -113,8 +113,18 @@ configuration loader and normal SourceManager receiver resolution, not a mocked
 mapping engine. Validate 0, false and categorical/text values, independent
 1-to-many and many-to-1, equal names, local draft mapping, spec changes,
 mixed-version rejection, timestamp/expiry, missing/invalid data, no forwarding,
-malformed payload, replay, disconnect and revoke. No actual HTTPS v2 or HA
-integration/UI test has been conducted; no deployment or release prepared.
+malformed payload, replay, disconnect and revoke.
+
+29 December: isolated additive SQLite v2 store and real pinned TLS loopback
+route now tested. Existing v1 database metadata, raw shares, approval, sequence
+and route remain independent. v2 export requires explicit per-peer scope and
+current credential hash, v2 receive requires explicit current pairing-version
+consent, and checkpoint stores replay/evidence watermarks and pending/approved
+review plans. Rotation/revoke invalidates v2 data and approval; sequence survives.
+Three disposable peers validated mapped many-to-one/one-to-many selection,
+no forwarding, and old v1-only peer (404) without fallback or raw-link failure.
+No production/sandbox database migration, actual HA configuration activation,
+HA-native HTTP adapter or UI test has been conducted. No release prepared.
 
 Reference standard: HA development skill revision
 9c6e836204daa8c6b483e9d3c8082b0f7c9f3da2 retrieved from default branch
