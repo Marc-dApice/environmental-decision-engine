@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import time
 from collections import defaultdict, deque
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
@@ -50,13 +51,13 @@ from .core.consumer import (
 )
 from .core.contracts import DataType, MeasurementKind, SourceMapping
 from .core.errors import ConfigurationError, ContractError
-from .core.health import SourceIdentity
-from .core.history import HistoryError, HistoryRecord, from_us, utc_us
+from .core.health import HealthMonitor, SourceIdentity
+from .core.history import HistoryError, HistoryRecord, SQLiteHistory, from_us, utc_us
 from .core.incidents import INCIDENT_EVENT, NotificationEvent, Severity
 from .core.mapped_exchange import LocalMappedOffer
 from .core.normalization import ReportIssue, SourceReport, normalize_report
 from .core.observation import ObservationStatus
-from .core.reliability import Evidence, Period
+from .core.reliability import Evidence, Period, ReliabilityMonitor
 from .core.rules import ShadowDecision, ShadowRule, arbitrate, evaluate_resolved
 from .peer_mapped_projection import (
     AcceptedNativeEvidence,
@@ -258,6 +259,8 @@ class Runtime:
         self.connections = Connections(self)
         self._peer_live: set[str] = set()
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ede-history")
+        self._reader = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ede-history-reader")
+        self._history_job: asyncio.Future[dict[str, object]] | None = None
         self._lock = asyncio.Lock()
         self.configuration_lock = asyncio.Lock()
         self._reports: deque[tuple[str, State | None, datetime, DirectSource | None]] = deque()
@@ -652,6 +655,7 @@ class Runtime:
                 await self._job(self._close_history)
         finally:
             self._executor.shutdown(wait=False)
+            self._reader.shutdown(wait=False, cancel_futures=True)
 
     def _close_history(self) -> None:
         if self._monitor is not None:
@@ -727,11 +731,11 @@ class Runtime:
             tuple(project_consumer_reading(monitor.result(key), at) for key in logical_inputs),
         )
 
-    async def status(self) -> dict[str, object]:
+    async def status(self, *, include_history: bool = True) -> dict[str, object]:
         async with self._lock:
             if self._closed or self.error:
                 return {"error": self.error or "Monitoring is stopping"}
-            result = await self._job(self._status)
+            result, history_scopes = await self._job(self._status_snapshot)
         registry = self._registry
         result["entities"] = [
             {
@@ -787,7 +791,68 @@ class Runtime:
                     else None,
                 }
             )
+        if include_history:
+            if self._closed or (self._history_job is not None and not self._history_job.done()):
+                return {**result, "history_error": "Historical summary is busy; refresh to retry"}
+            at = datetime.fromisoformat(cast(str, result["through"]))
+            logical = tuple(
+                cast(str, item["logical_input"])
+                for item in cast(list[dict[str, object]], result["inputs"])
+            )
+            self._history_job = self.hass.loop.run_in_executor(
+                self._reader, partial(self._historical_status, history_scopes, logical, at)
+            )
+            try:
+                history = await asyncio.shield(self._history_job)
+            except HistoryError:
+                return {
+                    **result,
+                    "history_error": "Historical summary unavailable; refresh to retry",
+                }
+            if self._is_closed():
+                return {"error": "Monitoring is stopping"}
+            sources = cast(dict[str, object], history["sources"])
+            inputs = cast(dict[str, object], history["inputs"])
+            for source in cast(list[dict[str, object]], result["sources"]):
+                source["reliability"] = sources[cast(str, source["mapping"])]
+            for item in cast(list[dict[str, object]], result["inputs"]):
+                item["history"] = inputs[cast(str, item["logical_input"])]
+            result["history_complete"] = True
         return result
+
+    def _is_closed(self) -> bool:
+        return self._closed
+
+    def _status_snapshot(self) -> tuple[dict[str, object], dict[str, str]]:
+        monitor = self._monitor
+        assert monitor is not None
+        return self._status(), {key: monitor.identities[key].history_key for key in self._mappings}
+
+    def _historical_status(
+        self, scopes: dict[str, str], logical: tuple[str, ...], at: datetime
+    ) -> dict[str, object]:
+        """Compute the same metrics from an independent, bounded historical snapshot."""
+        deadline = time.monotonic() + 30.0
+        with SQLiteHistory.read_snapshot(self.path) as store:
+            reliability = ReliabilityMonitor(store)
+            health = HealthMonitor(store)
+            sources: dict[str, object] = {}
+            inputs: dict[str, object] = {}
+            for key, scope in scopes.items():
+                if time.monotonic() >= deadline:
+                    raise HistoryError("Historical summary exceeded its read budget")
+                sources[key] = {
+                    period.value: asdict(reliability.summary(scope, period, at, self.zone))
+                    for period in Period
+                }
+            for key in logical:
+                if time.monotonic() >= deadline:
+                    raise HistoryError("Historical summary exceeded its read budget")
+                inputs[key] = {
+                    period.value: asdict(health.summary(key, "publication", period, at, self.zone))
+                    for period in Period
+                }
+        return {"sources": sources, "inputs": inputs}
 
     def _status(self) -> dict[str, object]:
         monitor = self._monitor
@@ -826,12 +891,6 @@ class Runtime:
                     else self._recent[key][1].value
                     if key in self._recent
                     else Evidence.INSUFFICIENT.value,
-                    "reliability": {
-                        period.value: asdict(
-                            monitor.reliability.summary(identity.history_key, period, at, self.zone)
-                        )
-                        for period in Period
-                    },
                 }
             )
         return {
@@ -861,14 +920,6 @@ class Runtime:
                         and resolved.observation.calculation is not None
                         else {}
                     ),
-                    "history": {
-                        period.value: asdict(
-                            monitor.health.summary(
-                                item.identifier, "publication", period, at, self.zone
-                            )
-                        )
-                        for period in Period
-                    },
                 }
                 for item in self.document.logical_inputs
                 if (resolved := monitor.result(item.identifier)) is not None

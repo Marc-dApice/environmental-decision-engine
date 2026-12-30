@@ -274,6 +274,7 @@ def _reserve_new_outputs(
         probatio.Optional("confirmation"): str,
         probatio.Optional("identifier"): str,
         probatio.Optional("human"): bool,
+        probatio.Optional("include_history"): bool,
         probatio.Optional("fault"): str,
         probatio.Optional("lab_action"): str,
         probatio.Optional("seconds"): int,
@@ -312,7 +313,7 @@ async def websocket_panel(
     result: object
     try:
         if operation == "status":
-            result = await runtime.status()
+            result = await runtime.status(include_history=msg.get("include_history", True))
         elif operation == "connections":
             action = msg.get("connection_action", "status")
             data = msg.get("connection_data", {})
@@ -574,7 +575,7 @@ async def websocket_panel(
 
 
 async def diagnostics_summary(entry: ConfigEntry) -> dict[str, object]:
-    status = await runtime_for(entry).status()
+    status = await runtime_for(entry).status(include_history=False)
     summary = {
         "version": EDE_VERSION,
         "revision": status.get("revision"),

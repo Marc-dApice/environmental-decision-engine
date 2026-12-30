@@ -626,6 +626,8 @@ class EDEMonitoringPanel extends HTMLElement {
   #hass;
   #entry;
   #loading = false;
+  #connectionsLoading = false;
+  #historyLoading = false;
   #connections;
   #connectionsBusy = false;
   #tab = "Summary";
@@ -738,23 +740,53 @@ class EDEMonitoringPanel extends HTMLElement {
   }
 
   async #refresh() {
+    // Connection approval and recovery must not wait for monitoring history.
+    if (this.#tab === "EDE Connections") {
+      if (this.#connectionsLoading) return;
+      this.#connectionsLoading = true;
+      const entry = this.#entry;
+      try {
+        await this.#run(async () => {
+          const info = await this.#request("connections");
+          if (entry !== this.#entry || this.#tab !== "EDE Connections") return;
+          this.#connections = info;
+          this.#render();
+        });
+      } finally {
+        this.#connectionsLoading = false;
+        if (entry !== this.#entry && this.#tab === "EDE Connections") void this.#refresh();
+      }
+      return;
+    }
+    if (this.#tab === "Reliability history") {
+      if (this.#historyLoading) return;
+      this.#historyLoading = true;
+      const entry = this.#entry;
+      try {
+        await this.#run(async () => {
+          const status = await this.#request("status", {include_history: true});
+          if (entry !== this.#entry || this.#tab !== "Reliability history") return;
+          this.#status = status;
+          this.#render();
+        });
+      } finally {
+        this.#historyLoading = false;
+        if (entry !== this.#entry && this.#tab === "Reliability history") void this.#refresh();
+      }
+      return;
+    }
     if (this.#loading) return;
     this.#loading = true;
     const entry = this.#entry;
-    let viewedTab;
+    const viewedTab = this.#tab;
     await this.#run(async () => {
-      const status = await this.#request("status");
-      if (entry !== this.#entry) return;
+      const status = await this.#request("status", {include_history: false});
+      if (entry !== this.#entry || viewedTab !== this.#tab) return;
       this.#status = status;
-      viewedTab = this.#tab;
       if (this.#tab === "Summary") {
         const {document} = await this.#request("export");
         if (entry !== this.#entry) return;
         this.#summaryDocument = document;
-      } else if (this.#tab === "EDE Connections") {
-        const info = await this.#request("connections");
-        if (entry !== this.#entry) return;
-        this.#connections = info;
       } else if (this.#tab === "Inputs") {
         const {document} = await this.#request("export");
         if (entry !== this.#entry) return;
@@ -778,7 +810,7 @@ class EDEMonitoringPanel extends HTMLElement {
       if (entry === this.#entry && viewedTab === this.#tab) this.#render();
     });
     this.#loading = false;
-    if (entry !== this.#entry || (viewedTab && viewedTab !== this.#tab && ["Summary", "Inputs", "Rule Manager", "Decision trace", "EDE Connections"].includes(this.#tab))) {
+    if (entry !== this.#entry || (viewedTab !== this.#tab && !["EDE Connections", "Reliability history"].includes(this.#tab))) {
       void this.#refresh();
     }
   }
@@ -1085,7 +1117,7 @@ class EDEMonitoringPanel extends HTMLElement {
     if (tab === "Rule Manager") this.#ruleDocument = undefined;
     if (this.#entry) sessionStorage.setItem(`ede-tab:${this.#entry}`, tab);
     this.#render();
-    if (["Summary", "Inputs", "Rule Manager", "Decision trace", "EDE Connections"].includes(tab)) void this.#refresh();
+    if (["Summary", "Inputs", "Rule Manager", "Decision trace", "EDE Connections", "Reliability history"].includes(tab)) void this.#refresh();
     if (tab === "Fault simulation") void this._simulationRefresh();
     if ((tab === "Settings" || tab === "Input mappings") && !this.#draft) void this.#loadDraft();
   }
@@ -1217,6 +1249,10 @@ class EDEMonitoringPanel extends HTMLElement {
         ])));
         break;
       case "Reliability history":
+        if (this.#status.history_complete !== true || this.#status.history_error || sources.some(s => !s.reliability) || inputs.some(i => !i.history)) {
+          this.#main.append(element("p", this.#status.history_error || "Loading historical summary. Refresh if necessary."));
+          break;
+        }
         this.#main.append(dataTable(
           ["Source", "Period", "Delivery", "Request success", "Coverage", "Reports", "Provider timestamps"],
           sources.flatMap(s => Object.entries(s.reliability).map(([period, r]) => [

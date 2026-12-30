@@ -2,11 +2,13 @@
 
 import json
 import sqlite3
+import time
 from collections.abc import Iterator, Sequence
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Protocol, cast
 
 from .errors import EDEError
@@ -231,6 +233,45 @@ class SQLiteHistory:
                 "DELETE FROM history WHERE kind=? AND scope=? AND key=?",
                 (kind, scope, key),
             )
+
+    @classmethod
+    @contextmanager
+    def read_snapshot(cls, path: Path, *, timeout: float = 2.0) -> Iterator[SQLiteHistory]:
+        """Copy one consistent history snapshot without holding the observation worker.
+
+        The live handle is read-only; bounded online backup yields between pages.
+        Only the bounded copy holds a read lock; summaries run against the private copy.
+        """
+        deadline = time.monotonic() + timeout
+        try:
+            with TemporaryDirectory(prefix="ede-read-", dir=path.parent) as directory:
+                target = Path(directory) / "snapshot.sqlite3"
+                with (
+                    closing(
+                        sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.1)
+                    ) as source,
+                    closing(sqlite3.connect(target)) as copy,
+                ):
+                    page_size = source.execute("PRAGMA page_size").fetchone()[0]
+                    # Pin the source snapshot while copying. Without a read transaction,
+                    # ongoing commits can restart SQLite's online backup indefinitely.
+                    # The short copy budget releases this read lock before summarization.
+                    source.execute("BEGIN")
+                    source.execute("SELECT kind FROM history LIMIT 1").fetchone()
+
+                    def check(_status: int, _remaining: int, total: int) -> None:
+                        if time.monotonic() >= deadline or total * page_size > 512 * 1024 * 1024:
+                            raise HistoryError("history snapshot exceeded its bounded read budget")
+
+                    source.backup(copy, pages=128, progress=check, sleep=0.01)
+                snapshot = cls(target)
+                try:
+                    snapshot._db.execute("PRAGMA query_only=ON")
+                    yield snapshot
+                finally:
+                    snapshot.close()
+        except (OSError, sqlite3.DatabaseError) as err:
+            raise HistoryError("historical snapshot unavailable") from err
 
     def backup_to(self, destination: Path) -> None:
         """Create an independent recovery copy. An existing backup remains intact."""
