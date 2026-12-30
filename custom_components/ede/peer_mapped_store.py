@@ -61,16 +61,36 @@ def _create_mapped_schema(db: Connection) -> None:
 class MappedPeerStore:
     """Explicitly provision only in a disposable PeerStore (no live migration)."""
 
-    def __init__(self, base: PeerStore) -> None:
-        if not base.isolated:
+    def __init__(self, base: PeerStore, *, pilot: bool = False) -> None:
+        if not base.isolated and not pilot:
             raise ContractError("mapped receiver candidate is isolated-only")
         self.base = base
+        self.receive_only = not base.isolated
         try:
             with base._transaction() as db:
+                if self.receive_only and db.execute(
+                    "SELECT identity,mode FROM mapped_pilot"
+                ).fetchall() != [(str(base.identity), "sandbox_receive_only")]:
+                    raise ContractError("normal mapped store pilot not authorized")
                 if db.execute("SELECT version FROM mapped_meta").fetchall() != [(2,)]:
                     raise ContractError("mapped checkpoint schema mismatch")
         except OperationalError as exc:
             raise ContractError("mapped receiver not provisioned") from exc
+
+    @classmethod
+    def open_pilot(cls, base: PeerStore) -> MappedPeerStore | None:
+        """Only a separately migrated, explicitly marked normal store is eligible."""
+        if base.isolated:
+            return None
+        with base._transaction() as db:
+            if (
+                db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='mapped_pilot'"
+                ).fetchone()
+                is None
+            ):
+                return None
+        return cls(base, pilot=True)
 
     @classmethod
     def provision(cls, base: PeerStore) -> MappedPeerStore:
@@ -108,6 +128,8 @@ class MappedPeerStore:
 
     def preview_export(self, peer: UUID, revisions: Mapping[str, str], *, now: datetime) -> str:
         """Read-only pairing-bound owner preview; does not enable sharing."""
+        if self.receive_only:
+            raise PermissionError("sandbox pilot is receive-only")
         with self.base._transaction() as db:
             return self._review_token(db, peer, revisions, now)
 
@@ -131,6 +153,8 @@ class MappedPeerStore:
         now: datetime | None = None,
     ) -> None:
         """Explicit v2 sharing; v1 shares remain unchanged."""
+        if self.receive_only:
+            raise PermissionError("sandbox pilot is receive-only")
         if len(shares) > MAX_READINGS:
             raise ContractError("too many mapped shares")
         for logical in shares:
@@ -172,6 +196,8 @@ class MappedPeerStore:
         require_reviewed: bool = False,
     ) -> bytes:
         """Authenticate before reading the selected mapped outputs or allocating sequence."""
+        if self.receive_only:
+            raise PermissionError("sandbox pilot is receive-only")
         require_aware(now, "now")
         try:
             token_hash = _digest(_token(token))

@@ -59,8 +59,6 @@ class NativeMappedCoordinator:
         candidates: Callable[[datetime], tuple[LocalMappedOffer, ...]],
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
-        if not store.base.isolated:
-            raise ContractError("native mapped coordinator remains isolated-only")
         self.store = store
         self.current = current
         self.activate = activate

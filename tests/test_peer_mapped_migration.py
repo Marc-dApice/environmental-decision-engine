@@ -6,11 +6,13 @@ from os import O_CREAT, O_EXCL, O_WRONLY, close
 from os import open as os_open
 from pathlib import Path
 from sqlite3 import Connection, connect
+from uuid import uuid4
 
 import pytest
 
 from custom_components.ede.core.connections import LocalReading
 from custom_components.ede.core.errors import ContractError
+from custom_components.ede.peer_mapped_migrate import migrate
 from custom_components.ede.peer_mapped_store import MappedPeerStore, _create_mapped_schema
 from custom_components.ede.peer_store import PeerStore
 from tests.test_peer_transport import TEMP, A, B, make_certificate, read
@@ -146,3 +148,28 @@ def test_migration_rehearsal_rejects_invalid_source_or_destination(
     else:
         assert not target.exists()
     assert source.path.read_bytes() == original
+
+
+def test_explicit_normal_receive_only_migration(tmp_path: Path) -> None:
+    base = PeerStore.create(tmp_path / "normal-live-synthetic.db", identity=B)
+    backup = tmp_path / "backup.db"
+    assert MappedPeerStore.open_pilot(base) is None
+    with pytest.raises(ContractError):
+        migrate(base, expected_identity=uuid4(), backup=backup)
+    assert not backup.exists()
+    migrate(base, expected_identity=B, backup=backup)
+    restored = PeerStore(backup, identity=B)
+    assert MappedPeerStore.open_pilot(restored) is None
+    pilot = MappedPeerStore.open_pilot(base)
+    assert pilot is not None and pilot.receive_only
+    with pytest.raises(PermissionError, match="receive-only"):
+        pilot.enable_export(A, frozenset())
+    with pytest.raises(PermissionError, match="receive-only"):
+        pilot.preview_export(A, {}, now=datetime.now(UTC))
+    with pytest.raises(ContractError):
+        migrate(base, expected_identity=B, backup=tmp_path / "another.db")
+    assert not (tmp_path / "another.db").exists()
+    with base._transaction() as db:
+        db.execute("UPDATE mapped_pilot SET mode='unknown'")
+    with pytest.raises(ContractError, match="not authorized"):
+        MappedPeerStore.open_pilot(base)

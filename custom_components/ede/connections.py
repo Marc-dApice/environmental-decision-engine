@@ -22,6 +22,7 @@ from .core.normalization import SourceReport
 from .peer_identity import certificate_info, open_store, server_certificate
 from .peer_lan import LANListener, check_peer_address, local_network, pull_mapped_peer, pull_peer
 from .peer_mapped_native import NativeMappedCoordinator
+from .peer_mapped_store import MappedPeerStore
 from .peer_projection import project_local, remote_registration
 from .peer_store import AcceptedPeerReading, PeerStore
 from .peer_transport import PeerTransportError
@@ -92,12 +93,35 @@ class Connections:
     async def prepare(self) -> None:
         if self.store is None:
             self.store = await asyncio.to_thread(open_store, self.directory)
+        if self.mapped is None and not self.store.isolated:
+            try:
+                mapped = await asyncio.to_thread(MappedPeerStore.open_pilot, self.store)
+            except (ContractError, OSError, SQLiteError):
+                # Raw v1 remains independent of malformed pilot state.
+                return
+            if mapped is not None:
+                from .panel import _activate
+                from .runtime import runtime_for
+
+                entry = self.runtime.entry
+
+                async def activate(candidate: EDEConfiguration) -> None:
+                    await _activate(self.hass, entry, candidate, restoring=False)
+
+                self.mapped = NativeMappedCoordinator(
+                    mapped,
+                    current=lambda: runtime_for(entry).document,
+                    activate=activate,
+                    candidates=lambda now: (),
+                )
 
     async def start(self, address: str, port: int) -> None:
         if self.network is not None:
             raise ContractError("Disable the existing connection interface first")
         await self.prepare()
         assert self.store is not None
+        if self.mapped is not None and self.mapped.store.receive_only and port:
+            raise ContractError("Sandbox mapped pilot is receive-only; select port zero")
         adapters = await async_get_adapters(self.hass)
         network = local_network(address, adapters)
         self.local = project_local(self.hass, self.runtime.document, self.store.identity)
