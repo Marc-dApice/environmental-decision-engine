@@ -1,4 +1,4 @@
-"""Isolated Alpha 8 to Alpha 17 package upgrade with existing input and output identity."""
+"""Isolated released package upgrade preserving input and output identity."""
 
 import argparse
 import asyncio
@@ -23,7 +23,7 @@ async def phase(config: Path, kind: str, port: int) -> None:
         from custom_components.ede import EDE_VERSION
 
         if kind == "base":
-            assert EDE_VERSION == "0.1.0-alpha.8"
+            assert EDE_VERSION in {"0.1.0-alpha.8", "0.1.0-alpha.19"}
             flow = await hass.config_entries.flow.async_init("ede", context={"source": "user"})
             created = await hass.config_entries.flow.async_configure(
                 flow["flow_id"], {"name": "Synthetic upgrade"}
@@ -81,13 +81,14 @@ async def phase(config: Path, kind: str, port: int) -> None:
                     and float(state.state) == 12
                 )
 
-            await wait_for(baseline_value, "Alpha 8 synthetic mapped value")
+            await wait_for(baseline_value, f"{EDE_VERSION} synthetic mapped value")
             registry = er.async_get(hass).async_get(OUTPUT)
             assert registry is not None
             (config / "evidence.json").write_text(
                 json.dumps(
                     {
                         "entry": entry.entry_id,
+                        "base_version": EDE_VERSION,
                         "doc": entry.runtime_data.document.to_dict(),
                         "unique": registry.unique_id,
                         "registry": registry.id,
@@ -128,7 +129,7 @@ async def phase(config: Path, kind: str, port: int) -> None:
 
             await wait_for(value, f"{EDE_VERSION} retained output identity and fresh source")
             print(
-                "VERIFIED Alpha 8 -> " + EDE_VERSION + " mapping, registry identity "
+                f"VERIFIED {evidence['base_version']} -> {EDE_VERSION} mapping, registry identity "
                 "and disabled-by-default connections",
                 flush=True,
             )
