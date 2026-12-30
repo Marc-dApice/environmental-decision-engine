@@ -365,6 +365,88 @@ class MappedPeerStore:
         except PermissionError:
             return None
 
+    def status(self, *, active: EDEConfiguration, now: datetime) -> list[dict[str, object]]:
+        """Local authenticated admin projection. Never expose credential or certificate fields."""
+        require_aware(now, "now")
+        result: list[dict[str, object]] = []
+        with self.base._transaction() as db:
+            peers = db.execute("""SELECT p.id,p.export_expires,p.pull_version,
+                p.pull_token IS NOT NULL,
+                p.export_hash=e.export_hash,e.enabled,e.shares,r.pull_version,
+                r.enabled,r.sequence,r.checkpoint
+                FROM peer p LEFT JOIN mapped_export e ON e.peer=p.id
+                LEFT JOIN mapped_receive r ON r.peer=p.id ORDER BY p.id""").fetchall()
+            for (
+                peer_id,
+                export_expires,
+                version,
+                paired,
+                share_matches,
+                export_on,
+                shares,
+                recv_version,
+                recv_on,
+                seq,
+                payload,
+            ) in peers:
+                exporting = bool(
+                    share_matches
+                    and export_on
+                    and export_expires
+                    and now < datetime.fromisoformat(export_expires)
+                )
+                receiving = bool(paired and recv_version == version and recv_on)
+                peer = UUID(peer_id)
+                incoming: list[dict[str, object]] = []
+                link_ok = False
+                error = None
+                model = None
+                if receiving:
+                    try:
+                        model = self._restore(peer, int(seq), payload, now)
+                    except ContractError:
+                        error = "Mapped checkpoint requires review"
+                if model is not None:
+                    link_ok = model._link_ok(peer, now)
+                    for key, offer in sorted(model._offers.items(), key=lambda item: item[0][1]):
+                        approved = model._approved.get(key)
+                        pending = model._pending.get(key)
+                        matched = approved is not None and binding_matches(approved, active)
+                        incoming.append(
+                            {
+                                "spec": offer.spec.to_wire(),
+                                "revision": offer.spec.revision,
+                                "state": offer.reading.status.value,
+                                "observed_at": offer.reading.to_wire()["observed_at"],
+                                "approval": "approved"
+                                if matched
+                                else "review_required"
+                                if approved
+                                else "pending"
+                                if pending
+                                else "unreviewed",
+                                "destination": approved.destination
+                                if approved
+                                else pending.destination
+                                if pending
+                                else None,
+                                "usable": matched
+                                and model.report(peer, key[1], now=now) is not None,
+                            }
+                        )
+                result.append(
+                    {
+                        "peer_id": peer_id,
+                        "mapped_export_enabled": exporting,
+                        "mapped_receive_enabled": receiving,
+                        "mapped_link_ok": link_ok,
+                        "mapped_error": error,
+                        "mapped_share_ids": loads(shares) if exporting else [],
+                        "mapped_incoming": incoming,
+                    }
+                )
+        return result
+
     def report_bound(
         self, peer: UUID, logical: str, *, active: EDEConfiguration, now: datetime
     ) -> SourceReport | None:

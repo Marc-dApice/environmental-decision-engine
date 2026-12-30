@@ -468,3 +468,42 @@ def test_active_binding_required_and_edit_invalidates_review(
     # Missing live configuration must revoke local acceptance rather than just hide it.
     assert store.report_bound(A, LOGICAL, active=cfg, now=t(1)) is None
     assert MappedPeerStore(base).report_bound(A, LOGICAL, active=active, now=t(2)) is None
+
+
+def test_admin_status_separates_approval_freshness_and_config(
+    paired: tuple[PeerStore, MappedPeerStore, str, str],
+) -> None:
+    base, store, _, pin = paired
+    cfg = load_configuration({"schema_version": 1, "revision": "receiver"})
+    assert store.status(active=cfg, now=t(0))[0]["mapped_receive_enabled"] is False
+    store.enable(A)
+    item = offer()
+    receive(store, pin, 1, 0, item)
+    r = store.status(active=cfg, now=t(0))[0]
+    assert r["mapped_link_ok"] is True
+    incoming = cast(list[dict[str, object]], r["mapped_incoming"])
+    assert incoming[0]["approval"] == "unreviewed"
+    assert incoming[0]["usable"] is False
+    plan = store.accept(
+        A, LOGICAL, item.spec.revision, destination="mapped", maximum_age=120, now=t(0)
+    )
+    assert (
+        cast(list[dict[str, object]], store.status(active=cfg, now=t(0))[0]["mapped_incoming"])[0][
+            "approval"
+        ]
+        == "pending"
+    )
+    active = plan.stage(cfg)
+    store.activate(plan, previous=cfg, activated=active, now=t(0))
+    v = cast(list[dict[str, object]], store.status(active=active, now=t(1))[0]["mapped_incoming"])[
+        0
+    ]
+    assert v["approval"] == "approved" and v["usable"] is True
+    v = cast(list[dict[str, object]], store.status(active=cfg, now=t(1))[0]["mapped_incoming"])[0]
+    assert v["approval"] == "review_required" and v["usable"] is False
+    expired = cast(
+        list[dict[str, object]], store.status(active=active, now=t(21))[0]["mapped_incoming"]
+    )[0]
+    assert expired["approval"] == "approved" and expired["usable"] is False
+    rendered = str(store.status(active=active, now=t(1)))
+    assert base.pull_configuration(A)[1] not in rendered

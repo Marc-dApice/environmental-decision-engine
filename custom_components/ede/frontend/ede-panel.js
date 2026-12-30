@@ -19,6 +19,30 @@ const CALCULATION_RECIPES = {
 const CALCULATION_QUANTITIES = new Map(Object.values(CALCULATION_RECIPES).flatMap(
   recipe => [...Object.values(recipe.inputs), [recipe.result, recipe.unit]]));
 
+// Optional Phase 2 status. Absence of a v2 capability keeps the Phase 1 UI unchanged.
+function mappedConnectionsModel(info, selected = "") {
+  if (info?.mapped_protocol !== 2 || !Array.isArray(info.mapped_peers)) return null;
+  const names = new Map((info.peers ?? []).map(peer => [peer.peer_id, peer.display_name]));
+  const local = (info.local_mapped ?? []).filter(spec => typeof spec.logical_id === "string" && spec.value_spec)
+    .map(spec => ({id: spec.logical_id, name: spec.value_spec.display_name ?? spec.logical_id}));
+  const peers = info.mapped_peers.filter(peer => names.has(peer.peer_id)).map(peer => ({
+    id: peer.peer_id, name: names.get(peer.peer_id),
+    exporting: peer.mapped_export_enabled === true, receiving: peer.mapped_receive_enabled === true,
+    link: peer.mapped_link_ok === true, error: peer.mapped_error ?? null,
+    shares: (peer.mapped_share_ids ?? []).filter(id => typeof id === "string"),
+    incoming: (peer.mapped_incoming ?? []).filter(row => row.spec?.value_spec && typeof row.spec.logical_id === "string")
+      .map(row => ({id: row.spec.logical_id, name: row.spec.value_spec.display_name,
+        type: row.spec.value_spec.data_type, unit: row.spec.value_spec.unit,
+        behavior: row.spec.value_spec.update_behavior, interval: row.spec.value_spec.expected_interval_seconds,
+        maxAge: row.spec.value_spec.maximum_age_seconds, semantics: row.spec.semantics,
+        scope: row.spec.scope, kind: row.spec.measurement_kind, bounds: row.spec.bounds,
+        options: row.spec.value_spec.allowed_values ?? [], revision: row.revision,
+        observed: row.observed_at ?? null, state: row.state, approval: row.approval,
+        destination: row.destination ?? null, usable: row.approval === "approved" && row.usable === true && peer.mapped_link_ok === true})),
+  }));
+  return {local, peers, incoming: peers.filter(peer => peer.receiving && (!selected || selected === peer.id))};
+}
+
 // Summarise only evidence in the active revision. A missing timestamp is unknown,
 // not a 48-hour breach. Multiple mappings of the same entity count once.
 function summaryModel(status, document) {
@@ -1378,7 +1402,7 @@ class EDEMonitoringPanel extends HTMLElement {
 
   #showConnections() {
     const info = this.#connections;
-    this.#main.append(element("p", "Read-only input sharing across your local IPv4 network. No remote management, mapped-output sharing or device control. Only specifically selected inputs are sent. Use a trusted HA admin session to exchange pairing credentials."));
+    this.#main.append(element("p", "Read-only input sharing across your local IPv4 network. No remote management or device control. Mapped-output sharing requires an explicitly supported Phase 2 capability. Only specifically selected entities are sent. Use a trusted HA admin session to exchange pairing credentials."));
     if (!info) {
       this.#main.append(element("p", "Loading EDE Connections. Refresh if necessary."));
       return;
@@ -1499,6 +1523,48 @@ class EDEMonitoringPanel extends HTMLElement {
     };
     filter.addEventListener("change", renderIncoming); renderIncoming();
     this.#main.append(field("Filter by originating EDE", filter), incoming);
+    const mapped = mappedConnectionsModel(info);
+    if (mapped) {
+      this.#main.append(element("h3", "Mapped entity exchange (Phase 2)"),
+        element("p", "Mapped values remain read-only. Each peer has independent permission, source specification and freshness. Raw input sharing is unchanged."));
+      for (const peer of mapped.peers) {
+        const details = element("details"); details.open = true;
+        details.append(element("summary", peer.name),
+          element("p", `Mapped sharing: ${peer.exporting ? "enabled" : "off"}; receiving: ${peer.receiving ? "enabled" : "off"}; link: ${peer.link ? "current" : "not current"}`),
+          element("p", `Shared mapped entities: ${peer.shares.map(id => mapped.local.find(item => item.id === id)?.name ?? id).join(", ") || "none"}`));
+        if (peer.error) details.append(element("p", peer.error));
+        this.#main.append(details);
+      }
+      this.#main.append(element("h3", "Incoming mapped entities"));
+      const peerFilter = element("select"), allPeers = element("option", "All connected EDEs"); allPeers.value = ""; peerFilter.append(allPeers);
+      for (const peer of mapped.peers.filter(p => p.receiving)) {
+        const option = element("option", peer.name); option.value = peer.id; peerFilter.append(option);
+      }
+      const rows = element("div");
+      const renderMapped = () => {
+        rows.replaceChildren();
+        const model = mappedConnectionsModel(info, peerFilter.value);
+        if (!model) return;
+        for (const peer of model.incoming) {
+          rows.append(element("h4", `${peer.name} (${peer.id})`));
+          for (const row of peer.incoming) {
+            const card = element("div");
+            card.append(element("strong", row.name ?? row.id),
+              element("p", `${row.id} | ${row.type}${row.unit ? ` (${row.unit})` : ""} | ${row.behavior} | expected ${row.interval ?? "not declared"} s | max age ${row.maxAge} s`),
+              element("p", `Semantics: ${row.semantics}; scope: ${row.scope ?? "not declared"}; kind: ${row.kind}`),
+              element("p", `Specification ${row.revision} | ${row.approval} | ${row.usable ? "usable" : "withheld"} | origin time: ${row.observed ?? "unknown"}`),
+              element("p", `Destination: ${row.destination ?? "not selected"}`));
+            if (row.options.length) card.append(element("p", `Allowed values: ${row.options.join(", ")}`));
+            if (row.bounds) card.append(element("p", `Bounds: ${row.bounds.minimum ?? "none"} to ${row.bounds.maximum ?? "none"}`));
+            // The native owner-reviewed commit is a separate acceptance gate.
+            if (row.approval !== "approved") card.append(element("p", "Review required: receive as a registered input or as a mapped entity when native activation is available."));
+            rows.append(card);
+          }
+        }
+      };
+      peerFilter.addEventListener("change", renderMapped); renderMapped();
+      this.#main.append(field("Filter mapped entities by originating EDE", peerFilter), rows);
+    }
   }
 
   #inputList() {
