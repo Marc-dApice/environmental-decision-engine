@@ -1,7 +1,9 @@
 # EDE Connections Phase 2: mapped-entity exchange
 
-Status: isolated portable candidate, not wired into the production or sandbox
-Home Assistant integration. Disposable loopback TLS listeners only; no live configuration changes.
+Status: isolated native candidate, with native worker evidence capture,
+capability-gated admin preview/commit and opt-in async TLS route exercised only
+against disposable loopback stores. The normal HA lifecycle does not provision
+mapped stores or advertise this capability. No production/sandbox changes.
 Target the existing Alpha 17 / HA Core 2026.12.2 and 2026.12.3 installation
 contract. Phase 1 distinct-host transport and registry registration remain
 independent; an actual fresh Phase 1 reading remains an acceptance gate.
@@ -33,9 +35,13 @@ Under **Incoming entities**, filter by originating EDE (name and pinned identity
 
 Changing a destination, accepting a revised spec or mapping onto an existing
 logical entity needs explicit local preview/confirmation and validated config
-revision. Approval must be atomically tied to that exact activation; an
-unapplied draft must not authorize existing mappings. The prototype stages a
-candidate only; no service call, rule or equipment action is performed.
+revision. The exact activation must be authoritatively read back before approving a
+pending plan. A preview is read-only and cannot authorize existing mappings.
+The native candidate uses config-first activation, exact independent active
+readback, and durable pending approval; this is a fail-closed two-step commit,
+not a claim of cross-store ACID. A failed reload, changed pairing, or partial
+commit leaves the value withheld and requires explicit review. No physical
+service call, rule or equipment action is performed.
 
 ## Portable candidate
 
@@ -129,3 +135,60 @@ HA-native HTTP adapter or UI test has been conducted. No release prepared.
 Reference standard: HA development skill revision
 9c6e836204daa8c6b483e9d3c8082b0f7c9f3da2 retrieved from default branch
 28 Dec 2026. Selected entity, security and quality-testing requirements.
+
+
+## Native isolated candidate (29 December continuation)
+
+- Runtime now captures immutable exact report/registry identity at the native HA
+  event boundary and retains it only when Assurance accepts the report; the
+  worker resolution and evidence travel together. A rejected provider timestamp,
+  queue gap, source/registry replacement, or later HA read never refreshes it.
+  Owner review binds an opaque digest of the exact physical registry source and
+  canonical specification; neither source registry IDs nor raw config are sent.
+- The native aiohttp TLS listener has an optional mapped route on its existing
+  port. It can be injected only with the exact same explicitly provisioned
+  isolated SQLite pairing store and loopback interface. Separate route rate
+  limits and receipts preserve v1. Mixed-version peers fail v2 without downgrade.
+  The native route requires per-peer exact spec revisions, confirmed by a preview
+  bound to current export pairing; changed specifications are withheld until
+  separately reviewed. Isolated schema v2 adds reviewed revisions; the old
+  prototype schema intentionally fails closed, not migrated.
+- The owner workflow validates current pairing generation and full config draft,
+  commits config first using the supplied actual activation callback, rereads
+  the real active config, and only then activates approval. Pending or incorrect
+  readback never publishes, and a change/revoke invalidates bound reports.
+  Runtime ingests eligible mapped reports through its trusted virtual source
+  path, not HA state lookup. Interface failure withholds v2 without invalidating
+  independent v1 raw evidence.
+- The admin command contract is capability-gated; the panel shows explicit
+  preview/confirm per-peer shares and destination previews, separate v2-only
+  receive/share revocation and source withholding only when enabled. Native
+  store provisioning/attachment is an explicit isolated harness injection,
+  not an operator-accessible normal deployment path. User-facing controls are
+  dormant in any ordinary Alpha 17 installation.
+- Remaining gate: actual normal-store additive migration under owner approval
+  with backup/replay/rollback handling, and a staged distinct-host sandbox
+  acceptance on TCP 8446 after the independent trials. Do not expose WAN,
+  upgrade production, change credentials or control equipment. Multi-source
+  fallback, MQTT/calculated/derived lineage and reaccepting changed specs on
+  an existing mapped ID still require a separate reviewed design.
+
+## Disposable acceptance and rollback rehearsal
+
+The packaged 6b3fcfd7 candidate was extracted into a temporary Core 2026.12.0
+instance with two real EDE entries, synthetic registry identities and an explicitly
+isolated loopback TLS listener. Native WebSocket admin review, actual entry reload,
+virtual-source binding (spoofed HA state ignored), original observation time, mapped
+withdrawal and independent raw v1 offer continuity all passed. No distinct
+physical hosts, real home data, or normal store activation were involved.
+
+The separate synthetic normal-v1 migration tests verify an exclusive SQLite
+backup and additive schema candidate against real paired and accepted v1 rows.
+The original file is unchanged; v2 tables begin empty; normal runtime provisioning
+and activation remain rejected. Rollback rehearsal restores a separate backup copy,
+revokes both credential directions and raw approvals, increments pull generation
+and retains sequence watermarks. Old credentials cannot authorize traffic.
+Incompatible version, identity, schema or existing destination fail closed. An
+actual rollback after live activity must additionally fence any post-backup
+watermarks and credentials, remove new mapped bindings and require owner re-pair
+review; this is not a live recovery utility.

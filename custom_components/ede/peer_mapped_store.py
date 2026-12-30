@@ -35,6 +35,29 @@ from .peer_store import MAX_SEQUENCE, PeerRateLimited, PeerStore, _digest, _toke
 MAX_CHECKPOINT = MAX_BYTES * 4
 
 
+def _create_mapped_schema(db: Connection) -> None:
+    """Add tables inside caller-owned transaction; never authorise activation."""
+    db.execute("CREATE TABLE mapped_meta(version INTEGER NOT NULL)")
+    db.execute("INSERT INTO mapped_meta VALUES (2)")
+    db.execute("""CREATE TABLE mapped_receive (
+        peer TEXT PRIMARY KEY REFERENCES peer(id),
+        pull_version INTEGER NOT NULL, enabled INTEGER NOT NULL,
+        sequence INTEGER NOT NULL DEFAULT 0,
+        checkpoint BLOB NOT NULL
+    )""")
+    db.execute("""CREATE TABLE mapped_export (
+        peer TEXT PRIMARY KEY REFERENCES peer(id),
+        export_hash TEXT NOT NULL,
+        enabled INTEGER NOT NULL,
+        sequence INTEGER NOT NULL DEFAULT 0,
+        shares TEXT NOT NULL
+    )""")
+    db.execute("""CREATE TABLE mapped_export_review (
+        peer TEXT NOT NULL REFERENCES peer(id), logical TEXT NOT NULL,
+        revision TEXT NOT NULL, PRIMARY KEY(peer,logical)
+    )""")
+
+
 class MappedPeerStore:
     """Explicitly provision only in a disposable PeerStore (no live migration)."""
 
@@ -54,25 +77,7 @@ class MappedPeerStore:
         if not base.isolated:
             raise ContractError("mapped receiver candidate is isolated-only")
         with base._transaction() as db:
-            db.execute("CREATE TABLE mapped_meta(version INTEGER NOT NULL)")
-            db.execute("INSERT INTO mapped_meta VALUES (2)")
-            db.execute("""CREATE TABLE mapped_receive (
-                peer TEXT PRIMARY KEY REFERENCES peer(id),
-                pull_version INTEGER NOT NULL, enabled INTEGER NOT NULL,
-                sequence INTEGER NOT NULL DEFAULT 0,
-                checkpoint BLOB NOT NULL
-            )""")
-            db.execute("""CREATE TABLE mapped_export (
-                peer TEXT PRIMARY KEY REFERENCES peer(id),
-                export_hash TEXT NOT NULL,
-                enabled INTEGER NOT NULL,
-                sequence INTEGER NOT NULL DEFAULT 0,
-                shares TEXT NOT NULL
-            )""")
-            db.execute("""CREATE TABLE mapped_export_review (
-                peer TEXT NOT NULL REFERENCES peer(id), logical TEXT NOT NULL,
-                revision TEXT NOT NULL, PRIMARY KEY(peer,logical)
-            )""")
+            _create_mapped_schema(db)
         return cls(base)
 
     def enable_export(self, peer: UUID, shares: frozenset[str]) -> None:
