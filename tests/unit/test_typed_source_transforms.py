@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from typing import cast
 
 import pytest
 
@@ -15,7 +16,7 @@ NOW = datetime(2026, 12, 30, tzinfo=UTC)
 TRANSFORM = {"cooling": "true", "idle": "false", "off": "false", "heating": "false", "fan": "false"}
 
 
-def document(transform):
+def document(transform: dict[str, str]) -> dict[str, object]:
     return register_legacy_inputs(
         {
             "schema_version": 1,
@@ -52,7 +53,7 @@ def document(transform):
     ("raw", "expected"),
     [("cooling", True), ("idle", False), ("off", False), ("heating", False), ("fan", False)],
 )
-def test_explicit_valid_tokens_keep_native_binding_and_evidence(raw, expected):
+def test_explicit_valid_tokens_keep_native_binding_and_evidence(raw: str, expected: bool) -> None:
     config = load_configuration(document(TRANSFORM))
     assert load_configuration(config.to_dict()) == config
     mapping = config.source_mappings[0]
@@ -81,7 +82,7 @@ def test_explicit_valid_tokens_keep_native_binding_and_evidence(raw, expected):
 @pytest.mark.parametrize(
     "raw", ["unknown", "unavailable", "future_mode", "true", "false", "off ", True, False, None, 1]
 )
-def test_unmapped_or_invalid_tokens_never_coerce(raw):
+def test_unmapped_or_invalid_tokens_never_coerce(raw: object) -> None:
     config = load_configuration(document(TRANSFORM))
     observation, issue = normalize_report(
         SourceReport(raw, None, NOW), config.source_mappings[0], config.logical_inputs[0]
@@ -90,21 +91,21 @@ def test_unmapped_or_invalid_tokens_never_coerce(raw):
 
 
 @pytest.mark.parametrize("raw", ["unknown", "unavailable", "none", "null", ""])
-def test_invalid_token_not_configurable(raw):
+def test_invalid_token_not_configurable(raw: str) -> None:
     with pytest.raises(ConfigurationError):
         load_configuration(document({raw: "false"}))
 
 
-def test_only_true_false_transform_outputs_and_no_bypass():
+def test_only_true_false_transform_outputs_and_no_bypass() -> None:
     with pytest.raises(ConfigurationError):
         load_configuration(document({"cooling": "maybe"}))
     d = document(TRANSFORM)
-    d["source_mappings"][0]["entity_id"] = "climate.another"
+    cast(list[dict[str, object]], d["source_mappings"])[0]["entity_id"] = "climate.another"
     with pytest.raises(ConfigurationError, match="bypasses the input registry"):
         load_configuration(d)
 
 
-def test_backward_compatibility_and_cached_unavailable():
+def test_backward_compatibility_and_cached_unavailable() -> None:
     config = load_configuration(document({}))
     mapping = config.source_mappings[0]
     logical = config.logical_inputs[0]
