@@ -594,7 +594,12 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
                 assert saved["source_mappings"] == before["source_mappings"]
                 if json.loads(
                     (config / "custom_components/ede/manifest.json").read_text(encoding="utf-8")
-                )["version"] in ("0.1.0-alpha.15", "0.1.0-alpha.16", "0.1.0-alpha.17"):
+                )["version"] in (
+                    "0.1.0-alpha.15",
+                    "0.1.0-alpha.16",
+                    "0.1.0-alpha.17",
+                    "0.1.0-alpha.19",
+                ):
                     updated = saved["rules"][1]
                     assert updated["clauses"][0]["when"][0]["value"] == 999
                     assert updated["priority"] == 10
@@ -1442,7 +1447,12 @@ async def main(archive: Path, browser: bool) -> None:
                 )
                 if json.loads(
                     (config / "custom_components/ede/manifest.json").read_text(encoding="utf-8")
-                )["version"] in ("0.1.0-alpha.15", "0.1.0-alpha.16", "0.1.0-alpha.17"):
+                )["version"] in (
+                    "0.1.0-alpha.15",
+                    "0.1.0-alpha.16",
+                    "0.1.0-alpha.17",
+                    "0.1.0-alpha.19",
+                ):
                     assert saved_rule.clauses[0].when[0].value == 999
                     assert saved_rule.priority == 10
             state = await entry.runtime_data.status()

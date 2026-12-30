@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import Mock
 
 from homeassistant.core import State
@@ -9,8 +10,8 @@ from custom_components.ede.core.observation import ObservationStatus
 from custom_components.ede.policy_snapshot import accepts_policy_binding, policy_snapshot
 
 
-def mapping(**values):
-    base = {
+def mapping(**values: Any) -> SourceMapping:
+    base: dict[str, Any] = {
         "identifier": "mapping.synthetic_policy",
         "logical_input_id": "custom.policy",
         "physical_source_id": "source.synthetic",
@@ -26,7 +27,7 @@ def mapping(**values):
     return SourceMapping(**{**base, **values})
 
 
-def registry(platform="input_number", disabled=None):
+def registry(platform: str = "input_number", disabled: str | None = None) -> Mock:
     r = Mock()
     r.async_get.return_value = SimpleNamespace(
         platform=platform, domain=platform, disabled_by=disabled
@@ -34,7 +35,7 @@ def registry(platform="input_number", disabled=None):
     return r
 
 
-def test_explicit_pinned_policy_only():
+def test_explicit_pinned_policy_only() -> None:
     assert accepts_policy_binding(registry(), mapping())
     assert not accepts_policy_binding(registry(), mapping(consumer_tags=frozenset()))
     assert not accepts_policy_binding(registry(), mapping(registry_id=None))
@@ -44,7 +45,7 @@ def test_explicit_pinned_policy_only():
     assert not accepts_policy_binding(registry(), mapping(entity_attribute="temperature"))
 
 
-def test_unknown_and_restored_never_seed():
+def test_unknown_and_restored_never_seed() -> None:
     now = datetime.now(UTC)
     m = mapping()
     for state in (
@@ -57,7 +58,7 @@ def test_unknown_and_restored_never_seed():
         assert report.status is ObservationStatus.UNKNOWN and report.value is None
 
 
-def test_policy_unit_and_sampling_time():
+def test_policy_unit_and_sampling_time() -> None:
     now = datetime.now(UTC)
     m = mapping()
     current = policy_snapshot(m, State("input_number.synthetic_policy", "22"), now)

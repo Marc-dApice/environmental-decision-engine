@@ -96,7 +96,7 @@ async def phase(config: Path, kind: str, port: int) -> None:
                 )
             )
         else:
-            assert EDE_VERSION == "0.1.0-alpha.17"
+            assert EDE_VERSION in {"0.1.0-alpha.17", "0.1.0-alpha.19"}
             evidence = json.loads((config / "evidence.json").read_text())
             entry = hass.config_entries.async_get_entry(evidence["entry"])
             assert entry is not None and entry.state.value == "loaded"
@@ -126,9 +126,9 @@ async def phase(config: Path, kind: str, port: int) -> None:
                     and float(state.state) == 14
                 )
 
-            await wait_for(value, "Alpha 17 retained output identity and fresh source")
+            await wait_for(value, f"{EDE_VERSION} retained output identity and fresh source")
             print(
-                "VERIFIED Alpha 8 -> Alpha 17 mapping, registry identity "
+                "VERIFIED Alpha 8 -> " + EDE_VERSION + " mapping, registry identity "
                 "and disabled-by-default connections",
                 flush=True,
             )
