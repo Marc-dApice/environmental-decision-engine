@@ -78,3 +78,42 @@ def migrate(base: PeerStore, *, expected_identity: UUID, backup: Path) -> None:
         _verify(db)
     if MappedPeerStore.open_pilot(base) is None:
         raise ContractError("pilot marker verification failed")
+
+
+def rollback_unactivated(base: PeerStore, *, expected_identity: UUID, backup: Path) -> None:
+    """Remove the unused pilot only; never restore stale v1 credentials or watermarks.
+
+    Requires HA entry unloaded and verified no newly imported mapped config.
+    Fails if any v2 operation created persistent state; owner-reviewed recovery
+    then requires coordinated config cleanup and reciprocal re-pair.
+    """
+    if base.isolated or base.identity != expected_identity:
+        raise ContractError("not the explicitly approved normal sandbox identity")
+    if not backup.is_file() or backup.resolve() == base.path:
+        raise ContractError("verified original v1 backup required")
+    with closing(connect(backup.as_uri() + "?mode=ro", uri=True)) as db:
+        _verify(db)
+        if db.execute("SELECT * FROM meta").fetchall() != [(1, str(expected_identity), 0)]:
+            raise ContractError("rollback backup identity mismatch")
+        original_schema = _schema(db)
+    with base._transaction() as db:
+        _verify(db)
+        if db.execute("SELECT identity,mode FROM mapped_pilot").fetchall() != [
+            (str(expected_identity), "sandbox_receive_only")
+        ] or db.execute("SELECT version FROM mapped_meta").fetchall() != [(2,)]:
+            raise ContractError("unknown pilot state")
+        for name in ("mapped_export_review", "mapped_export", "mapped_receive"):
+            if db.execute(f"SELECT 1 FROM {name}").fetchone():
+                raise ContractError("mapped pilot was used; coordinated recovery required")
+        before = _raw(db)
+        for name in (
+            "mapped_export_review",
+            "mapped_export",
+            "mapped_receive",
+            "mapped_meta",
+            "mapped_pilot",
+        ):
+            db.execute(f"DROP TABLE {name}")
+        if _raw(db) != before or _schema(db) != original_schema:
+            raise ContractError("rollback changed v1 state or preserved unexpected schema")
+        _verify(db)

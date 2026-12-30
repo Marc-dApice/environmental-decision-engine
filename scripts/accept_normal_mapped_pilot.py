@@ -19,7 +19,7 @@ async def main(package: Path) -> None:
         hass = await bootstrap(config, free_port())
         try:
             from custom_components.ede.core.errors import ContractError
-            from custom_components.ede.peer_mapped_migrate import migrate
+            from custom_components.ede.peer_mapped_migrate import migrate, rollback_unactivated
             from custom_components.ede.peer_store import PeerStore
             from custom_components.ede.runtime import runtime_for
 
@@ -66,6 +66,13 @@ async def main(package: Path) -> None:
 
             restored = PeerStore(backup, identity=base.identity)
             assert MappedPeerStore.open_pilot(restored) is None
+            await asyncio.to_thread(
+                rollback_unactivated, base, expected_identity=base.identity, backup=backup
+            )
+            assert await hass.config_entries.async_setup(entry.entry_id)
+            status = await runtime_for(entry).connections.status()
+            assert status.get("mapped_protocol") is None and not status["active"]
+            assert runtime_for(entry).document.to_dict() == original
             print(
                 "VERIFIED normal synthetic migration, native marker load, reload; "
                 "no listener or config mutation; raw-only rollback backup",

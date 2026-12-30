@@ -12,7 +12,7 @@ import pytest
 
 from custom_components.ede.core.connections import LocalReading
 from custom_components.ede.core.errors import ContractError
-from custom_components.ede.peer_mapped_migrate import migrate
+from custom_components.ede.peer_mapped_migrate import migrate, rollback_unactivated
 from custom_components.ede.peer_mapped_store import MappedPeerStore, _create_mapped_schema
 from custom_components.ede.peer_store import PeerStore
 from tests.test_peer_transport import TEMP, A, B, make_certificate, read
@@ -173,3 +173,31 @@ def test_explicit_normal_receive_only_migration(tmp_path: Path) -> None:
         db.execute("UPDATE mapped_pilot SET mode='unknown'")
     with pytest.raises(ContractError, match="not authorized"):
         MappedPeerStore.open_pilot(base)
+
+
+def test_rollback_unused_pilot_preserves_new_raw_watermarks(tmp_path: Path) -> None:
+    base = PeerStore.create(tmp_path / "normal.db", identity=B)
+    backup = tmp_path / "before.db"
+    migrate(base, expected_identity=B, backup=backup)
+    with base._transaction() as db:
+        db.execute(
+            "INSERT INTO peer(id,send_sequence,recv_sequence) VALUES (?,?,?)", (str(A), 8, 11)
+        )
+        after = raw_rows(db)
+    rollback_unactivated(base, expected_identity=B, backup=backup)
+    assert MappedPeerStore.open_pilot(base) is None
+    with base._transaction() as db:
+        assert raw_rows(db) == after
+    assert MappedPeerStore.open_pilot(PeerStore(backup, identity=B)) is None
+
+
+def test_rollback_refuses_used_pilot(tmp_path: Path) -> None:
+    base = PeerStore.create(tmp_path / "normal.db", identity=B)
+    backup = tmp_path / "before.db"
+    migrate(base, expected_identity=B, backup=backup)
+    with base._transaction() as db:
+        db.execute("INSERT INTO peer(id) VALUES (?)", (str(A),))
+        db.execute("INSERT INTO mapped_receive VALUES (?,?,?,?,?)", (str(A), 1, 0, 0, b"opaque"))
+    with pytest.raises(ContractError, match="coordinated recovery"):
+        rollback_unactivated(base, expected_identity=B, backup=backup)
+    assert MappedPeerStore.open_pilot(base) is not None
