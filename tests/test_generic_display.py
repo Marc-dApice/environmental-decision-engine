@@ -244,3 +244,48 @@ def test_generic_provider_exact_scope(monkeypatch: pytest.MonkeyPatch) -> None:
     options["exports"].append(options["exports"][0])
     with pytest.raises(ContractError):
         parse_scope(options)
+
+
+@pytest.mark.parametrize(
+    "kind,allowed,value,invalid",
+    [
+        (DataType.BOOLEAN, (), False, "false"),
+        (DataType.NUMBER, (), 0.0, True),
+        (DataType.TEXT, (), "reported", 0),
+        (DataType.CATEGORICAL, ("ready", "waiting"), "ready", "other"),
+    ],
+)
+def test_exact_generic_scalar_type_and_missing(
+    kind: DataType, allowed: tuple[str, ...], value: object, invalid: object
+) -> None:
+    from custom_components.ede.core.peer_display import reading_from_record
+
+    now = datetime.now(UTC)
+    spec = InputSpec(
+        "ede_input.scalar",
+        "Synthetic",
+        kind,
+        None,
+        allowed,
+        ExpectedUpdateBehavior.ON_DEMAND,
+        None,
+        120,
+    )
+    record = {
+        "input_id": spec.input_id,
+        "spec_revision": spec.revision,
+        "data_type": kind.value,
+        "value": value,
+        "received_at": now,
+        "available": True,
+        "provenance": "synthetic",
+    }
+    row = reading_from_record(record, spec, now)
+    assert row.present(now)["value"] == value
+    assert row.present(now)["decision_eligible"] is False
+    with pytest.raises(ValueError):
+        reading_from_record(dict(record, value=invalid), spec, now)
+    with pytest.raises(ValueError):
+        reading_from_record(dict(record, value=None), spec, now)
+    missing = reading_from_record(dict(record, value=None, available=False), spec, now)
+    assert missing.present(now)["status"] == "unavailable"

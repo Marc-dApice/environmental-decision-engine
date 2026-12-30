@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import sys
 import tempfile
+from datetime import UTC, datetime
 from ipaddress import IPv4Interface
 from pathlib import Path
 from typing import Any
@@ -181,6 +182,23 @@ async def main(archive: Path) -> None:
                         assert len(offers) == 1 and not offers[0]["approved"]
                         assert bundle["credential"] not in str(status)
                         row = offers[0]
+                        from custom_components.ede import EDE_VERSION
+
+                        generic_display = EDE_VERSION == "0.1.0-alpha.22"
+                        if generic_display:
+                            scope = {
+                                "version": 1,
+                                "exports": [],
+                                "imports": {a["identity"]: [source_id]},
+                            }
+                            try:
+                                await conn(receiver, "display_scope_preview", scope=scope)
+                            except AssertionError:
+                                pass
+                            else:
+                                raise AssertionError(
+                                    "Unapproved raw input accepted for display scope"
+                                )
                         result = await conn(
                             receiver,
                             "accept",
@@ -243,6 +261,120 @@ async def main(archive: Path) -> None:
                             identifier="source.remote_temperature",
                         )
                         assert observed["value"] == 7
+                        if generic_display:
+                            from custom_components.ede.core.contracts import DataType
+                            from custom_components.ede.core.peer_display import DisplayReading
+
+                            before = (await conn(receiver))["peers"]
+                            before_doc = (await call(receiver, "export"))["document"]
+                            for invalid in (
+                                {
+                                    "version": 1,
+                                    "exports": [],
+                                    "imports": {str(uuid4()): [source_id]},
+                                },
+                                {
+                                    "version": 1,
+                                    "exports": [],
+                                    "imports": {a["identity"]: ["ede_input.unknown"]},
+                                },
+                            ):
+                                try:
+                                    await conn(receiver, "display_scope_preview", scope=invalid)
+                                except AssertionError:
+                                    pass
+                                else:
+                                    raise AssertionError(
+                                        "Unapproved receiver display scope accepted"
+                                    )
+                            reviewed = await conn(receiver, "display_scope_preview", scope=scope)
+                            assert (
+                                reviewed["imports"] == 1 and reviewed["decision_eligible"] is False
+                            )
+                            try:
+                                await conn(
+                                    receiver,
+                                    "display_scope_commit",
+                                    scope=scope,
+                                    confirmation="wrong",
+                                )
+                            except AssertionError:
+                                pass
+                            else:
+                                raise AssertionError("Wrong preview confirmation accepted")
+                            await conn(
+                                receiver,
+                                "display_scope_commit",
+                                scope=scope,
+                                confirmation=reviewed["confirmation"],
+                            )
+                            assert receiver.options["display_provider_scope"] == scope
+                            listener = sender.runtime_data.connections.listener
+                            assert listener is not None
+                            # Sender provider has separate native acceptance.
+                            # This fixture supplies a distinct display-only value.
+                            listener.display_readings = lambda peer: (
+                                DisplayReading(
+                                    source_id,
+                                    row["revision"],
+                                    DataType.NUMBER,
+                                    99,
+                                    datetime.now(UTC),
+                                    True,
+                                    "synthetic_report",
+                                    120,
+                                ),
+                            )
+                            for _ in range(30):
+                                status = await conn(receiver)
+                                evidence = status["display_only"].get(a["identity"], [])
+                                if evidence and evidence[0]["value"] == 99:
+                                    break
+                                await asyncio.sleep(1)
+                            assert len(evidence) == 1 and evidence[0]["decision_eligible"] is False
+                            assert (
+                                evidence[0]["can_animate"] is False and evidence[0]["value"] == 99
+                            )
+                            assert hass.states.get("sensor.ede_sm_remote_temperature").state in (
+                                "7",
+                                "7.0",
+                            )
+                            empty = {"version": 1, "exports": [], "imports": {}}
+                            reviewed = await conn(receiver, "display_scope_preview", scope=empty)
+                            await conn(
+                                receiver,
+                                "display_scope_commit",
+                                scope=empty,
+                                confirmation=reviewed["confirmation"],
+                            )
+                            after = await conn(receiver)
+                            assert (
+                                after["display_provider_scope"] == empty
+                                and not after["display_only"]
+                            )
+                            assert (await call(receiver, "export"))["document"] == before_doc
+                            assert [
+                                (
+                                    x["peer_id"],
+                                    x["receiving"],
+                                    x["sharing"],
+                                    [i["spec"]["input_id"] for i in x["incoming"] if i["approved"]],
+                                )
+                                for x in after["peers"]
+                            ] == [
+                                (
+                                    x["peer_id"],
+                                    x["receiving"],
+                                    x["sharing"],
+                                    [i["spec"]["input_id"] for i in x["incoming"] if i["approved"]],
+                                )
+                                for x in before
+                            ]
+                            print(
+                                "VERIFIED receiver denies unapproved peer/input/confirmation; "
+                                "display-only never drives raw mapping; undo retains raw grant",
+                                flush=True,
+                            )
                         await conn(receiver, "revoke", peer_id=a["identity"])
                         await wait_for(
                             lambda: hass.states.is_state(
