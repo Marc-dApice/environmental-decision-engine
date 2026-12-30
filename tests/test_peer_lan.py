@@ -339,3 +339,52 @@ def test_v1_registered_mapped_input_serialized_duration(
     if readings:
         assert readings[0].reading.spec.expected_interval_seconds == 5
         assert readings[0].reading.spec.maximum_age_seconds == 60
+
+
+@pytest.mark.parametrize(("interval", "expected_count"), [(5, 1), (5.5, 0)])
+def test_alpha19_legacy_registered_mapping_preserves_observation_on_wire(
+    monkeypatch: pytest.MonkeyPatch, interval: float, expected_count: int
+) -> None:
+    import json
+
+    from custom_components.ede.core.registered_inputs import register_legacy_inputs
+
+    hass = MagicMock()
+    registry = MagicMock()
+    registry.async_get.return_value = None
+    monkeypatch.setattr("custom_components.ede.peer_projection.er.async_get", lambda _: registry)
+    stamp = datetime.now(UTC) - timedelta(seconds=2)
+    state = State(
+        "sensor.synthetic_test_temperature",
+        "20",
+        {"unit_of_measurement": "W"},
+        last_updated=stamp,
+        last_reported=stamp,
+    )
+    hass.states.get.return_value = state
+    fixture = Path(__file__).parent.parent / "examples/configuration.synthetic.json"
+    document = register_legacy_inputs(json.loads(fixture.read_text(encoding="utf-8")))
+    mapping = cast(list[dict[str, object]], document["source_mappings"])[0]
+    original_id = mapping["registered_input_id"]
+    row = next(
+        r
+        for r in cast(list[dict[str, object]], document["registered_inputs"])
+        if r["identifier"] == original_id
+    )
+    row.update(
+        identifier="ede_input.synthetic_temperature",
+        entity_id=state.entity_id,
+        data_type="number",
+        source_unit="W",
+    )
+    mapping.update(
+        registered_input_id=row["identifier"],
+        expected_update_interval_seconds=interval,
+        freshness_seconds=60,
+    )
+    readings = peer_projection.project_local(hass, load_configuration(document), uuid4())
+    assert len(readings) == expected_count
+    if readings:
+        assert readings[0].reading.spec.expected_interval_seconds == 5
+        assert readings[0].reading.spec.maximum_age_seconds == 60
+        assert readings[0].reading.observed_at == stamp

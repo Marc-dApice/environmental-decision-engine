@@ -23,7 +23,7 @@ def _whole_seconds(value: object) -> int:
     # The HA config serializer represents durations as floats. Preserve only exact
     # integer seconds for the strict v1 wire contract; never round owner settings.
     if type(value) is int:
-        return cast(int, value)
+        return value
     if isinstance(value, float) and value.is_integer():
         return int(value)
     raise ContractError("peer duration requires whole seconds")
