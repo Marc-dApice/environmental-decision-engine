@@ -4,7 +4,9 @@ import asyncio
 from contextlib import suppress
 from datetime import UTC, datetime
 from functools import partial
+from hashlib import sha256
 from ipaddress import IPv4Interface
+from json import dumps
 from pathlib import Path
 from sqlite3 import Error as SQLiteError
 from typing import TYPE_CHECKING, Any, cast
@@ -12,6 +14,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from homeassistant.components.network import async_get_adapters
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .core.configuration import EDEConfiguration
@@ -19,6 +22,9 @@ from .core.connections import IncomingInputs, LocalReading
 from .core.errors import ContractError
 from .core.mapped_exchange import LocalMappedOffer
 from .core.normalization import SourceReport
+from .core.peer_display import DisplayReading
+from .display_provider_api import provider_registered
+from .display_scope import DisplayScope, collect_display_readings, parse_scope
 from .peer_identity import certificate_info, open_store, server_certificate
 from .peer_lan import LANListener, check_peer_address, local_network, pull_mapped_peer, pull_peer
 from .peer_mapped_native import NativeMappedCoordinator
@@ -55,6 +61,9 @@ class Connections:
         self.lock = asyncio.Lock()
         self.task: asyncio.Task[None] | None = None
         self.error: str | None = None
+        self.display_scope = DisplayScope()
+        self.display: dict[UUID, tuple[DisplayReading, ...]] = {}
+        self.display_import: dict[UUID, frozenset[str]] = {}
 
     def install_isolated_mapped(self, coordinator: NativeMappedCoordinator) -> None:
         """Test/isolated provisioning hook only; never an admin or automatic migration path."""
@@ -126,12 +135,34 @@ class Connections:
         network = local_network(address, adapters)
         self.local = project_local(self.hass, self.runtime.document, self.store.identity)
         listener = None
+        self.display_scope = DisplayScope()
+        self.display_import = {}
+        try:
+            scope = parse_scope(self.runtime.entry.options.get("display_provider_scope"))
+            peers = await asyncio.to_thread(self.store.overview)
+            grants = {
+                UUID(str(peer["peer_id"])): set(cast(list[str], peer["shared_input_ids"]))
+                for peer in peers
+                if peer["sharing"]
+            }
+            if any(
+                row.peer_id not in grants or row.input_id not in grants[row.peer_id]
+                for row in scope.exports
+            ):
+                raise ContractError("Generic display export must already be explicitly raw-shared")
+            self.display_scope = scope
+            self.display_import = dict(scope.imports)
+        except (ContractError, ValueError, TypeError, KeyError):
+            # Optional scope cannot break the established raw or mapped link.
+            self.display_scope = DisplayScope()
+            self.display_import = {}
         if port:
             context, pem, pin = await asyncio.to_thread(server_certificate, self.directory, address)
             listener = LANListener(
                 self.store,
                 network,
                 lambda: self.local,
+                display_readings=self._display_for_peer if self.display_scope.exports else None,
                 mapped_store=self.mapped.store if self.mapped is not None else None,
                 mapped_offers=(lambda: self.mapped_local) if self.mapped is not None else None,
             )
@@ -141,6 +172,17 @@ class Connections:
         self.hass.data.setdefault(_ACTIVE, {})[self.runtime.entry.entry_id] = (address, port)
         self.task = self.runtime.entry.async_create_background_task(
             self.hass, self._poll(), "EDE peer snapshots"
+        )
+
+    def _display_for_peer(self, peer: UUID) -> tuple[DisplayReading, ...]:
+        registrations = {
+            r["identifier"]: r
+            for r in cast(
+                list[dict[str, Any]], self.runtime.document.to_dict().get("registered_inputs", [])
+            )
+        }
+        return collect_display_readings(
+            self.hass, peer, self.display_scope, self.local, registrations, datetime.now(UTC)
         )
 
     async def restore_session(self) -> None:
@@ -157,6 +199,9 @@ class Connections:
         if disable:
             self.hass.data.get(_ACTIVE, {}).pop(self.runtime.entry.entry_id, None)
         self.network = None
+        self.display_scope = DisplayScope()
+        self.display_import = {}
+        self.display = {}
         self.accepted = {}
         self.local = ()
         self.clear_mapped_local()
@@ -180,6 +225,7 @@ class Connections:
                 # Never include private payloads, endpoints or credentials in logs.
                 self.error = "Connection refresh failed; imported inputs withheld"
                 self.accepted = {}
+                self.display = {}
                 self.local = ()
                 self.clear_mapped_local()
                 self._mapped_link_current = False
@@ -194,6 +240,10 @@ class Connections:
         self.local = project_local(self.hass, self.runtime.document, self.store.identity)
         self.refresh_mapped_local()
         peers = await asyncio.to_thread(self.store.overview)
+        current_receiving = {UUID(str(row["peer_id"])) for row in peers if row["receiving"]}
+        self.display = {
+            peer: rows for peer, rows in self.display.items() if peer in current_receiving
+        }
         if not any(row["receiving"] for row in peers):
             self.accepted = {}
             self._mapped_link_current = False
@@ -207,8 +257,30 @@ class Connections:
         async def fetch(row: dict[str, object]) -> None:
             if row["receiving"]:
                 async with semaphore:
-                    with suppress(PeerTransportError, ContractError, PermissionError):
-                        await pull_peer(session, store, UUID(str(row["peer_id"])), network)
+                    peer = UUID(str(row["peer_id"]))
+                    try:
+                        records = await pull_peer(
+                            session, store, peer, network, display=peer in self.display_import
+                        )
+                    except (PeerTransportError, ContractError, PermissionError):
+                        self.display.pop(peer, None)
+                    else:
+                        allowed = self.display_import.get(peer, frozenset())
+                        previous = {row.input_id: row for row in self.display.get(peer, ())}
+                        valid = []
+                        for record in records:
+                            older = previous.get(record.input_id)
+                            if (
+                                older is not None
+                                and older.spec_revision == record.spec_revision
+                                and record.received_at < older.received_at
+                            ):
+                                continue
+                            if record.input_id in allowed and await asyncio.to_thread(
+                                store.approved, peer, record.input_id, record.spec_revision
+                            ):
+                                valid.append(record)
+                        self.display[peer] = tuple(valid)
 
         await asyncio.gather(*(fetch(row) for row in peers))
         self.accepted = await asyncio.to_thread(self._collect)
@@ -283,6 +355,13 @@ class Connections:
             "peers": peers,
             "local_inputs": [row.reading.spec.to_wire() for row in local],
             "error": self.error,
+            "display_provider_scope": self.runtime.entry.options.get(
+                "display_provider_scope", {"version": 1, "exports": [], "imports": {}}
+            ),
+            "display_only": {
+                str(peer): [record.present(datetime.now(UTC)) for record in records]
+                for peer, records in self.display.items()
+            },
             **mapped_info,
         }
 
@@ -314,6 +393,69 @@ class Connections:
             result.append({**row, "incoming": incoming})
         return result
 
+    async def _review_display_scope(self, raw: object) -> tuple[DisplayScope, str]:
+        if self.store is None or self.network is None:
+            raise ContractError("Activate the existing LAN interface first")
+        scope = parse_scope(raw)
+        assert self.store is not None
+        peers = await asyncio.to_thread(self._status_peers)
+        current = {UUID(str(row["peer_id"])): row for row in peers}
+        local = {
+            r.reading.spec.input_id: r.reading.spec
+            for r in project_local(self.hass, self.runtime.document, self.store.identity)
+        }
+        registrations = {
+            r["identifier"]: r
+            for r in cast(
+                list[dict[str, Any]], self.runtime.document.to_dict().get("registered_inputs", [])
+            )
+        }
+        registry = er.async_get(self.hass)
+        for grant in scope.exports:
+            peer = current.get(grant.peer_id)
+            spec = local.get(grant.input_id)
+            row = registrations.get(grant.input_id)
+            native = registry.async_get(grant.registry_id)
+            if (
+                self.listener is None
+                or peer is None
+                or not peer["sharing"]
+                or grant.input_id not in cast(list[str], peer["shared_input_ids"])
+                or spec is None
+                or spec.revision != grant.spec_revision
+                or spec.data_type is not grant.data_type
+                or row is None
+                or row.get("registry_id") != grant.registry_id
+                or native is None
+                or native.disabled
+                or native.entity_id != row.get("entity_id")
+                or not provider_registered(self.hass, grant.provider_entry_id)
+            ):
+                raise ContractError(
+                    "Display export needs current reviewed provider, registry and raw share"
+                )
+        for peer_id, ids in scope.imports:
+            peer = current.get(peer_id)
+            if peer is None or not peer["receiving"]:
+                raise ContractError("Display import needs an existing receive-only peer grant")
+            accepted = {
+                x["spec"]["input_id"]
+                for x in cast(list[dict[str, Any]], peer["incoming"])
+                if x["approved"]
+            }
+            if not ids <= accepted:
+                raise ContractError("Display receive scope must already be raw-approved")
+        previous = self.runtime.entry.options.get("display_provider_scope")
+        token = sha256(
+            dumps(
+                {"revision": self.runtime.document.revision, "previous": previous, "scope": raw},
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            ).encode()
+        ).hexdigest()
+        return scope, token
+
     async def command(self, action: str, data: dict[str, Any]) -> object:
         async with self.lock:
             if action == "status":
@@ -329,6 +471,30 @@ class Connections:
                 return await self.status()
             if self.store is None or self.network is None:
                 raise ContractError("Activate a LAN interface first")
+            if action in {"display_scope_preview", "display_scope_commit"}:
+                raw = data["scope"]
+                scope, token = await self._review_display_scope(raw)
+                if action == "display_scope_preview":
+                    return {
+                        "confirmation": token,
+                        "scope": raw,
+                        "exports": len(scope.exports),
+                        "imports": sum(len(ids) for _, ids in scope.imports),
+                        "decision_eligible": False,
+                    }
+                if data.get("confirmation") != token:
+                    raise ContractError("Preview this exact display scope again before saving")
+                options = dict(self.runtime.entry.options)
+                options["display_provider_scope"] = raw
+                self.hass.config_entries.async_update_entry(self.runtime.entry, options=options)
+                self.display_scope = scope
+                self.display_import = dict(scope.imports)
+                self.display = {}
+                if self.listener is not None:
+                    self.listener.display_readings = (
+                        self._display_for_peer if scope.exports else None
+                    )
+                return await self.status()
             if action.startswith("mapped_"):
                 if self.mapped is None:
                     raise ContractError("Mapped connection controls are not enabled")
@@ -342,6 +508,7 @@ class Connections:
                 self.runtime._wake()
                 return result
             peer = UUID(str(data["peer_id"]))
+            self.display.pop(peer, None)
             if action in {"pair_export", "pair_import"} and (
                 not isinstance(data.get("name"), str)
                 or not data["name"].strip()

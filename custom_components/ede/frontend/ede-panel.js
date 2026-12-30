@@ -1449,6 +1449,26 @@ class EDEMonitoringPanel extends HTMLElement {
     this.#main.append(element("p", `Active on ${info.address}; ${info.port ? `TLS port ${info.port}` : "receive only"}`),
       button("Disable connections", () => change("disable")));
     if (info.fingerprint) this.#main.append(element("p", `Sender certificate SHA-256: ${info.fingerprint}`));
+    const displayDraft = element("textarea"); displayDraft.rows = 8;
+    displayDraft.value = JSON.stringify(info.display_provider_scope ?? {version:1,exports:[],imports:{}}, null, 2);
+    const displayReview = element("div");
+    const displayPreview = button("Preview display-only scope", () => this.#run(async () => {
+      const raw = JSON.parse(displayDraft.value);
+      const exact = JSON.stringify(raw);
+      const preview = await this.#request("connections", {connection_action:"display_scope_preview", connection_data:{scope:raw}});
+      if (entry !== this.#entry || this.#tab !== "EDE Connections") return;
+      displayReview.replaceChildren(element("p", `Reviewed: ${preview.exports} export and ${preview.imports} receive grants. Not decision inputs.`));
+      const reviewed = element("pre", JSON.stringify(preview.scope, null, 2));
+      displayReview.append(reviewed, button("Save reviewed display-only scope", () => {
+        if (JSON.stringify(JSON.parse(displayDraft.value)) !== exact) {
+          displayReview.replaceChildren(element("p", "Draft changed; preview again.")); return;
+        }
+        return change("display_scope_commit", {scope:raw, confirmation:preview.confirmation});
+      }));
+    }));
+    this.#main.append(element("h3", "Display-only peer evidence"),
+      element("p", "Optional separate provider scope; uses only already-approved raw peer input IDs. Never a rule input or physical confirmation."),
+      field("Display evidence scope JSON", displayDraft), displayPreview, displayReview);
     this.#main.append(element("h3", "Pair another EDE"));
     if (info.port) {
       const id = input("Receiver EDE identity"), name = input("Friendly name"), address = input("Receiver LAN IP");

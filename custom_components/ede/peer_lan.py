@@ -17,6 +17,7 @@ from aiohttp import ClientError, ClientSession, ClientTimeout, Fingerprint, web
 from .core.connections import MAX_BYTES, LocalReading, lan_endpoint
 from .core.errors import ContractError
 from .core.mapped_exchange import LocalMappedOffer
+from .core.peer_display import HEADER, VERSION, DisplayReading, decode_display, encode_display
 from .peer_identity import certificate_info
 from .peer_mapped_store import MappedPeerStore
 from .peer_store import PeerRateLimited, PeerStore
@@ -62,7 +63,8 @@ async def _pull_snapshot(
     identity: UUID,
     network: IPv4Interface,
     path: str,
-) -> bytes:
+    display: bool = False,
+) -> tuple[bytes, str | None]:
     """Shared pinned GET behavior; never accept redirects or oversized/compressed bodies."""
     route = urlsplit(origin)
     check_peer_address(network, str(route.hostname))
@@ -75,6 +77,7 @@ async def _pull_snapshot(
             "X-EDE-Receiver": str(identity),
             "Accept": "application/json",
             "Cache-Control": "no-store",
+            **({HEADER: VERSION} if display else {}),
         },
         ssl=Fingerprint(bytes.fromhex(fingerprint)),
         allow_redirects=False,
@@ -96,7 +99,7 @@ async def _pull_snapshot(
                 raise PeerTransportError("oversized peer response")
         if len(body) != response.content_length:
             raise PeerTransportError("incomplete peer response")
-        return bytes(body)
+        return bytes(body), response.headers.get(HEADER)
 
 
 async def pull_peer(
@@ -104,13 +107,15 @@ async def pull_peer(
     store: PeerStore,
     peer: UUID,
     network: IPv4Interface,
-) -> None:
+    *,
+    display: bool = False,
+) -> tuple[DisplayReading, ...]:
     """Validate route and pin before sending scoped bearer; bound entire request."""
     origin, token, certificate, fingerprint, version = await asyncio.to_thread(
         store.pull_configuration, peer
     )
     try:
-        body = await _pull_snapshot(
+        body, display_version = await _pull_snapshot(
             session,
             origin=origin,
             token=token,
@@ -119,7 +124,15 @@ async def pull_peer(
             identity=store.identity,
             network=network,
             path=SNAPSHOT_PATH,
+            display=display,
         )
+        readings: tuple[DisplayReading, ...] = ()
+        if display_version is not None:
+            if not display or display_version != VERSION:
+                raise PeerTransportError("unexpected display version")
+            body, readings = decode_display(
+                body, sender=peer, receiver=store.identity, now=datetime.now(UTC)
+            )
         await asyncio.to_thread(
             partial(
                 store.receive,
@@ -130,6 +143,7 @@ async def pull_peer(
                 expected_version=version,
             )
         )
+        return readings
     except (ClientError, TimeoutError, OSError, PermissionError, ContractError, ValueError):
         await asyncio.to_thread(partial(store.invalidate_link, peer, expected_version=version))
         raise PeerTransportError("peer exchange failed") from None
@@ -146,7 +160,7 @@ async def pull_mapped_peer(
         store.pull_configuration, peer
     )
     try:
-        body = await _pull_snapshot(
+        body, display_version = await _pull_snapshot(
             session,
             origin=origin,
             token=token,
@@ -156,6 +170,8 @@ async def pull_mapped_peer(
             network=network,
             path=MAPPED_PATH,
         )
+        if display_version is not None:
+            raise PeerTransportError("unexpected display on mapped exchange")
         await asyncio.to_thread(
             partial(
                 store.receive,
@@ -184,6 +200,7 @@ class LANListener:
         network: IPv4Interface,
         readings: Callable[[], tuple[LocalReading, ...]],
         *,
+        display_readings: Callable[[UUID], tuple[DisplayReading, ...]] | None = None,
         mapped_store: MappedPeerStore | None = None,
         mapped_offers: Callable[[], tuple[LocalMappedOffer, ...]] | None = None,
     ) -> None:
@@ -197,6 +214,7 @@ class LANListener:
         self.store = store
         self.network = network
         self.readings = readings
+        self.display_readings = display_readings
         self.runner: web.AppRunner | None = None
         self.lock = asyncio.Lock()
         self.last_seen: dict[tuple[str, UUID], float] = {}
@@ -223,12 +241,13 @@ class LANListener:
             await runner.cleanup()
 
     async def _get(self, request: web.Request) -> web.Response:
-        def reply(status: int, payload: bytes = b"") -> web.Response:
+        def reply(status: int, payload: bytes = b"", *, display: bool = False) -> web.Response:
             return web.Response(
                 status=status,
                 body=payload,
                 headers={
                     "Cache-Control": "no-store",
+                    **({HEADER: VERSION} if display else {}),
                     **({"Retry-After": "5"} if status == 429 else {}),
                 },
                 content_type="application/json" if status == 200 else None,
@@ -253,6 +272,9 @@ class LANListener:
             # Snapshot candidates are a previously assembled immutable local projection.
             # Do not call the HA state machine from the executor thread.
             candidates = self.readings
+            display_requested = request.path == SNAPSHOT_PATH and request.headers.getall(
+                HEADER, []
+            ) == [VERSION]
             request_key = (request.path, peer)
 
             def allow_request() -> bool:
@@ -296,4 +318,17 @@ class LANListener:
                 return reply(401)
             except (ContractError, OSError, ValueError):
                 return reply(503)
+            if display_requested and self.display_readings is not None:
+                try:
+                    payload = encode_display(
+                        payload,
+                        self.display_readings(peer),
+                        sender=self.store.identity,
+                        receiver=peer,
+                        now=datetime.now(UTC),
+                    )
+                except Exception:
+                    # Optional display failure must not invalidate an otherwise valid raw snapshot.
+                    return reply(200, payload)
+                return reply(200, payload, display=True)
         return reply(200, payload)
