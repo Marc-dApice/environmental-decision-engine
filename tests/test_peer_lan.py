@@ -5,6 +5,7 @@ import socket
 from datetime import UTC, datetime, timedelta
 from ipaddress import IPv4Interface
 from pathlib import Path
+from typing import cast
 from unittest.mock import MagicMock
 from uuid import uuid4
 
@@ -291,3 +292,50 @@ def test_native_mapped_route_is_independent_and_opt_in(
                 await listener.close()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("interval, expected_count", [(5, 1), (5.5, 0)])
+def test_v1_registered_mapped_input_serialized_duration(
+    monkeypatch: pytest.MonkeyPatch,
+    interval: float,
+    expected_count: int,
+) -> None:
+    hass = MagicMock()
+    registry = MagicMock()
+    registry.async_get.return_value = None
+    monkeypatch.setattr("custom_components.ede.peer_projection.er.async_get", lambda _: registry)
+    stamp = datetime.now(UTC) - timedelta(seconds=2)
+    hass.states.get.return_value = State(
+        "sensor.synthetic_test_temperature",
+        "20",
+        {"unit_of_measurement": "C"},
+        last_updated=stamp,
+        last_reported=stamp,
+    )
+    from tests.unit.test_mapped_exchange import config
+
+    document = config(expected_update_interval_seconds=interval).to_runtime_dict()
+    document["registered_inputs"] = [
+        {
+            "identifier": "ede_input.synthetic_temperature",
+            "entity_id": "sensor.synthetic_test_temperature",
+            "integration_domain": "test",
+            "data_type": "number",
+            "source_unit": "C",
+        }
+    ]
+    mapping = cast(list[dict[str, object]], document["source_mappings"])[0]
+    for field in (
+        "entity_id",
+        "integration_domain",
+        "registry_id",
+        "entity_attribute",
+        "timestamp_attribute",
+    ):
+        mapping.pop(field, None)
+    mapping["registered_input_id"] = "ede_input.synthetic_temperature"
+    readings = peer_projection.project_local(hass, load_configuration(document), uuid4())
+    assert len(readings) == expected_count
+    if readings:
+        assert readings[0].reading.spec.expected_interval_seconds == 5
+        assert readings[0].reading.spec.maximum_age_seconds == 60

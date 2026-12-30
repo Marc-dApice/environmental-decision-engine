@@ -19,6 +19,16 @@ from .core.observation import ObservationProvenance, ObservationStatus, QualityC
 from .core.registered_inputs import register_legacy_inputs
 
 
+def _whole_seconds(value: object) -> int:
+    # The HA config serializer represents durations as floats. Preserve only exact
+    # integer seconds for the strict v1 wire contract; never round owner settings.
+    if type(value) is int:
+        return cast(int, value)
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    raise ContractError("peer duration requires whole seconds")
+
+
 def project_local(
     hass: HomeAssistant, document: EDEConfiguration, identity: UUID
 ) -> tuple[LocalReading, ...]:
@@ -82,8 +92,10 @@ def project_local(
                     "update_behavior": ExpectedUpdateBehavior.PUSH_WITH_HEARTBEAT.value
                     if declared[2]
                     else ExpectedUpdateBehavior.ON_DEMAND.value,
-                    "expected_interval_seconds": declared[2],
-                    "maximum_age_seconds": declared[3],
+                    "expected_interval_seconds": None
+                    if declared[2] is None
+                    else _whole_seconds(declared[2]),
+                    "maximum_age_seconds": _whole_seconds(declared[3]),
                     "binding_revision": sha256(
                         dumps(
                             [
