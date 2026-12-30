@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.0-alpha.22 (offline architecture candidate)
+
+- Separate application policy, equipment control, provider and card from the generic EDE runtime.
+- Versioned local read-only consumer snapshot with exact entry/revision/scope and freshness.
+- Preserve old opaque application settings for explicit reviewed external migration; no silent execution.
+- Generic display-only provider registration and reviewed raw-peer scope, optional typed v2 envelope; existing raw/mapped semantics retained.
+- Requires separately tested application migration before any rollout; not approved for release.
+
 ## 0.1.0-alpha.21 (offline review candidate)
 
 - Optional passive MQTT display evidence over the existing scoped TLS peer channel, disabled by default and never usable as decision input or physical confirmation.

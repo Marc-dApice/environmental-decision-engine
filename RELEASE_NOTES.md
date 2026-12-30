@@ -1,3 +1,7 @@
+# EDE v0.1.0-alpha.22 - offline architecture candidate
+
+This candidate removes application-specific control and policy from the distributable. The generic core publishes read-only versioned observations and arbitration. Legacy application settings remain opaque and visible for review; separate companion configuration and native output migration must be coordinated before installation. Optional display evidence uses a neutral provider contract and scoped raw peer envelope, not a device-specific subscription. No equipment controls or private household policy are included. Do not deploy until the standalone application and rollback are accepted and exact CI/publication scope is approved.
+
 # EDE v0.1.0-alpha.21 - offline review candidate
 
 Optional passive display and owner schedule eligibility remain disabled unless explicitly configured. Existing v1 and mapped peer behavior is unchanged. Display evidence never supplies rule inputs or proves physical airflow. The native control adapter is dormant, with no registered service, scheduler, arm entry point or import from the runtime. No automatic physical commands, manual override changes or deployment approval are included. Owner-reviewed configuration and physical commissioning are separate gates; no existing peer or owner setting is altered by installing alone.
