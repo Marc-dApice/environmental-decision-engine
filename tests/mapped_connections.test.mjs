@@ -4,7 +4,7 @@ import vm from "node:vm";
 import {test} from "node:test";
 
 const script = readFileSync(new URL("../custom_components/ede/frontend/ede-panel.js", import.meta.url), "utf8");
-const {mappedConnectionsModel} = vm.runInNewContext(script + "\n({mappedConnectionsModel})", {
+const {mappedConnectionsModel,mappedReviewedChange} = vm.runInNewContext(script + "\n({mappedConnectionsModel,mappedReviewedChange})", {
   HTMLElement: class {}, customElements: {get: () => true},
 });
 const spec={logical_id:"custom.temp",value_spec:{display_name:"Room temperature",data_type:"number",unit:"C",
@@ -30,4 +30,24 @@ test("mapped peers remain distinct and filterable; stale or unreviewed data neve
   assert.equal(JSON.stringify(all).includes("never expose"),false);
   info.mapped_peers[0].mapped_incoming[0].approval="pending";
   assert.equal(mappedConnectionsModel(info).incoming[0].incoming[0].usable,false);
+});
+
+test("owner controls are explicit and only an exact native preview produces a commit",()=>{
+  const info={mapped_protocol:2,peers:[{peer_id:"A",display_name:"Alpha",sharing:true,receiving:true}],
+    mapped_peers:[peer("A",true,"pending")]};
+  assert.equal(mappedConnectionsModel(info).controls,false);
+  info.mapped_controls=true;
+  assert.equal(mappedConnectionsModel(info).controls,true);
+  assert.equal(mappedConnectionsModel(info).peers[0].pairedExport,true);
+  const data={peer_id:"A",logical_id:"custom.temp",revision:"a".repeat(64),destination:"mapped",maximum_age:120};
+  const preview={peer_id:"A",spec,spec_revision:data.revision,destination:"mapped",maximum_age:120,
+    registered_input_id:"ede_input.peer_test",mapped_id:"custom.remote_test",revision:"draft",confirmation:"b".repeat(64)};
+  assert.equal(mappedReviewedChange("mapped_preview_import",data,preview).action,"mapped_commit_import");
+  assert.equal(mappedReviewedChange("mapped_preview_import",{...data,maximum_age:121},preview),null);
+  assert.equal(mappedReviewedChange("mapped_preview_import",{...data,destination:"input"},preview),null);
+  assert.equal(mappedReviewedChange("mapped_preview_import",data,{...preview,peer_id:"B"}),null);
+  assert.equal(mappedReviewedChange("mapped_preview_share",{peer_id:"A",share_ids:["custom.temp"]},
+    {peer_id:"A",specs:[spec],confirmation:"b".repeat(64)}).action,"mapped_commit_share");
+  assert.equal(mappedReviewedChange("mapped_preview_share",{peer_id:"A",share_ids:["custom.other"]},
+    {peer_id:"A",specs:[spec],confirmation:"b".repeat(64)}),null);
 });

@@ -33,7 +33,7 @@ def test_native_report_time_not_replaced_by_read_time(monkeypatch: pytest.Monkey
     assert manager.ingest(MAPPING, raw)
     resolved = manager.resolve(LOGICAL, t(5), "publication")
     enrollment = DirectSource(MAPPING, "reg", "test", "config", "device")
-    evidence = AcceptedNativeEvidence(MAPPING, raw, t(4))
+    evidence = AcceptedNativeEvidence(MAPPING, raw, t(4), enrollment)
     entry = SimpleNamespace(
         id="reg",
         entity_id="sensor.synthetic_test_temperature",
@@ -121,7 +121,9 @@ def test_native_provider_timestamp_remains_authoritative(monkeypatch: pytest.Mon
         doc,
         resolved,
         DirectSource(MAPPING, "reg", "test", "config", "device"),
-        AcceptedNativeEvidence(MAPPING, raw, t(4)),
+        AcceptedNativeEvidence(
+            MAPPING, raw, t(4), DirectSource(MAPPING, "reg", "test", "config", "device")
+        ),
         direct_platforms=frozenset({"test"}),
         identity=A,
         now=t(6),

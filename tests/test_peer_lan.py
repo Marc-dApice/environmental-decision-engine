@@ -197,3 +197,97 @@ def test_local_projection_and_virtual_binding(monkeypatch: pytest.MonkeyPatch) -
                 ]
             }
         )
+
+
+def test_native_mapped_route_is_independent_and_opt_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Real async TLS listener/puller reuse one port; only interface scope is substituted."""
+    from custom_components.ede.core.mapped_exchange import LocalMappedOffer
+    from custom_components.ede.peer_mapped_store import MappedPeerStore
+    from custom_components.ede.peer_transport import MAPPED_PATH
+    from tests.test_peer_mapped_store import LOGICAL, NOW, offer
+    from tests.test_peer_transport import ACTIVE, read
+
+    def loopback(network: IPv4Interface, addr: str) -> str:
+        assert network.ip.is_loopback and addr == "127.0.0.1"
+        return addr
+
+    monkeypatch.setattr(peer_lan, "check_peer_address", loopback)
+    sender = PeerStore.create(tmp_path / "sender.db", identity=uuid4(), isolated=True)
+    receiver = PeerStore.create(tmp_path / "receiver.db", identity=uuid4(), isolated=True)
+    outbound = MappedPeerStore.provision(sender)
+    inbound = MappedPeerStore.provision(receiver)
+    context, pem, pin = server_certificate(tmp_path, "127.0.0.1")
+    network = IPv4Interface("127.0.0.1/8")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    candidate = LocalReading(sender.identity, read(ACTIVE, True))
+    samples = []
+
+    def mapped() -> tuple[LocalMappedOffer, ...]:
+        samples.append("project")
+        age = int((datetime.now(UTC) - NOW).total_seconds())
+        return (LocalMappedOffer(sender.identity, offer(20, at=age)),)
+
+    async def run() -> None:
+        origin = f"https://127.0.0.1:{port}"
+        token = sender.pair_export(receiver.identity, "127.0.0.1", frozenset({ACTIVE.input_id}))
+        receiver.pair_import(sender.identity, origin, token, pem, pin)
+        inbound.enable(sender.identity)
+        async with aiohttp.ClientSession() as session:
+            legacy = LANListener(sender, network, lambda: (candidate,))
+            await legacy.start(port, context)
+            try:
+                # A v1-only server does not expose the mapped endpoint. Never downgrade.
+                with pytest.raises(PeerTransportError):
+                    await peer_lan.pull_mapped_peer(session, inbound, sender.identity, network)
+                assert not inbound.offered(sender.identity, now=datetime.now(UTC))
+                await pull_peer(session, receiver, sender.identity, network)
+            finally:
+                await legacy.close()
+            listener = LANListener(
+                sender, network, lambda: (candidate,), mapped_store=outbound, mapped_offers=mapped
+            )
+            await listener.start(port, context)
+            try:
+                async with session.get(
+                    origin + MAPPED_PATH, ssl=aiohttp.Fingerprint(bytes.fromhex(pin))
+                ) as response:
+                    assert response.status == 401
+                with pytest.raises(PeerTransportError):
+                    await peer_lan.pull_mapped_peer(session, inbound, sender.identity, network)
+                assert not samples
+                reviewed = {LOGICAL: offer().spec.revision}
+                now = datetime.now(UTC)
+                confirmation = outbound.preview_export(receiver.identity, reviewed, now=now)
+                outbound.enable_reviewed_export(
+                    receiver.identity, reviewed, confirmation=confirmation, now=now
+                )
+                await peer_lan.pull_mapped_peer(session, inbound, sender.identity, network)
+                assert len(samples) == 1
+                assert (
+                    inbound.offered(sender.identity, now=datetime.now(UTC))[0].reading.value == 20
+                )
+                # v1 and v2 have distinct per-peer throttle/receipt state on the same port.
+                await pull_peer(session, receiver, sender.identity, network)
+                raw = receiver.offered(sender.identity, now=datetime.now(UTC))
+                assert raw and raw[0].spec.input_id == ACTIVE.input_id
+                receiver.accept(
+                    sender.identity,
+                    ACTIVE.input_id,
+                    raw[0].spec.revision,
+                    maximum_age_seconds=120,
+                    now=datetime.now(UTC),
+                )
+                outbound.revoke_export(receiver.identity)
+                with pytest.raises(PeerTransportError):
+                    await peer_lan.pull_mapped_peer(session, inbound, sender.identity, network)
+                assert receiver.accepted_reading(
+                    sender.identity, ACTIVE.input_id, now=datetime.now(UTC)
+                )
+            finally:
+                await listener.close()
+
+    asyncio.run(run())

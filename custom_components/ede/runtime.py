@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from typing import Never, cast
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from homeassistant.components.persistent_notification import async_create
@@ -56,10 +57,18 @@ from .core.health import SourceIdentity
 from .core.history import HistoryError, HistoryRecord, from_us, utc_us
 from .core.incidents import INCIDENT_EVENT, NotificationEvent, Severity
 from .core.json_value import thaw_json
+from .core.mapped_exchange import LocalMappedOffer
 from .core.normalization import ReportIssue, SourceReport, normalize_report
 from .core.observation import ObservationStatus
 from .core.reliability import Evidence, Period
 from .core.rules import ShadowDecision, ShadowRule, arbitrate, evaluate_resolved
+from .peer_mapped_projection import (
+    AcceptedNativeEvidence,
+    DirectSource,
+    NativeMappedResult,
+    capture_source,
+    project_verified_source,
+)
 from .policy_snapshot import POLICY_TAG, accepts_policy_binding, policy_snapshot
 from .publication import (
     PublicationDescriptor,
@@ -225,9 +234,12 @@ def state_report(
     )
 
 
-type Reports = tuple[tuple[str, State | None, datetime], ...]
+type Reports = tuple[tuple[str, State | None, datetime, DirectSource | None], ...]
 type Snapshot = tuple[
-    dict[str, PublishedState], datetime | None, tuple[tuple[str, NotificationEvent], ...]
+    dict[str, PublishedState],
+    datetime | None,
+    tuple[tuple[str, NotificationEvent], ...],
+    tuple[NativeMappedResult, ...],
 ]
 type EDEEntry = ConfigEntry[Runtime]
 
@@ -256,7 +268,9 @@ class Runtime:
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ede-history")
         self._lock = asyncio.Lock()
         self.configuration_lock = asyncio.Lock()
-        self._reports: deque[tuple[str, State | None, datetime]] = deque()
+        self._reports: deque[tuple[str, State | None, datetime, DirectSource | None]] = deque()
+        self._native_reports: dict[str, AcceptedNativeEvidence] = {}
+        self._native_snapshot: tuple[NativeMappedResult, ...] = ()
         self._watermarks: dict[str, datetime] = {}
         self._subscriptions: list[Callable[[], None]] = []
         self._state_subscriptions: list[Callable[[], None]] = []
@@ -346,6 +360,7 @@ class Runtime:
 
     @callback
     def _registry_changed(self, event: Event[er.EventEntityRegistryUpdatedData]) -> None:
+        self.connections.clear_mapped_local()
         data = event.data
         entity_id = data["entity_id"]
         old_entity_id = data.get("old_entity_id")
@@ -386,6 +401,8 @@ class Runtime:
                 return
             self._watermarks[entity] = reported
         instant = reported or datetime.now(UTC)
+        if entity in self._sources:
+            self.connections.clear_mapped_local()
         for mapping_id in self._sources.get(entity, ()):
             if POLICY_TAG in self._mappings[mapping_id].consumer_tags:
                 self._next_policy_sample = min(self._next_policy_sample, instant)
@@ -393,7 +410,8 @@ class Runtime:
             if len(self._reports) >= _MAX_REPORTS:
                 self._reports.clear()
                 self._gap = True
-            self._reports.append((mapping_id, state, instant))
+            direct = capture_source(self._registry, self._mappings[mapping_id], entity)
+            self._reports.append((mapping_id, state, instant, direct))
         self._wake()
 
     @callback
@@ -433,11 +451,21 @@ class Runtime:
             monitor.resume(at)
             self._clock = at
             self._recent.clear()
-        for key, state, reported in reports:
+            self._native_reports.clear()
+        for key, state, reported, direct in reports:
             self._clock = max(self._clock, min(reported, at))
             report, evidence = state_report(self._mappings[key], state, self._clock)
             if monitor.report(key, report, evidence=evidence, report_id=reported.isoformat()):
                 self._recent[key] = (report, evidence)
+                if direct is not None and state is not None and reported == state.last_reported:
+                    self._native_reports[key] = AcceptedNativeEvidence(
+                        key, report, reported, direct
+                    )
+                else:
+                    self._native_reports.pop(key, None)
+            else:
+                # A rejected event must not refresh, or silently reuse, export evidence.
+                self._native_reports.pop(key, None)
             self._report_times[key] = reported
             if self._trial is not None and self._clock < self._trial.until:
                 self._trial.observe(key, report, evidence)
@@ -450,25 +478,39 @@ class Runtime:
         # Only the trusted peer transport projects virtual input reports. Never subscribe
         # to or read a HA state with the reserved virtual identifier.
         peer_readings = self.connections.accepted
+        mapped_readings = self.connections.bound_mapped_reports(self.document, self._clock)
         for key, source in self._mappings.items():
             if source.integration_domain != "ede_peer":
                 continue
             accepted = peer_readings.get(source.entity_id)
+            mapped = mapped_readings.get(source.entity_id)
+            trusted = None
             if (
-                accepted is None
-                or accepted.valid_until <= self._clock
-                or accepted.reading.spec.data_type != source.data_type
-                or accepted.reading.spec.unit != source.source_unit
+                accepted is not None
+                and accepted.valid_until > self._clock
+                and accepted.reading.spec.data_type == source.data_type
+                and accepted.reading.spec.unit == source.source_unit
+                and mapped is None
             ):
+                trusted = accepted.source_report()
+            elif (
+                accepted is None
+                and mapped is not None
+                and mapped.valid_until is not None
+                and mapped.valid_until > self._clock
+                and mapped.unit == source.source_unit
+            ):
+                trusted = mapped
+            if trusted is None:
                 if key in self._peer_live:
                     monitor.sources.invalidate(key, self._clock)
                     self._peer_live.discard(key)
                     self._recent.pop(key, None)
                 continue
-            report = replace(accepted.source_report(), received_at=self._clock)
+            report = replace(trusted, received_at=self._clock)
             if monitor.report(key, report, evidence=Evidence.PROVIDER):
                 self._recent[key] = (report, Evidence.PROVIDER)
-                self._report_times[key] = accepted.received_at
+                self._report_times[key] = trusted.received_at
                 self._peer_live.add(key)
         monitor.advance(self._clock)
         if self._trial is not None:
@@ -503,7 +545,11 @@ class Runtime:
         deadlines = [monitor.sources.next_expiry(), self._trial.until if self._trial else None]
         expiry = min((instant for instant in deadlines if instant is not None), default=None)
         self._decisions = monitor.shadow_decisions(self._clock)
-        return states, expiry, monitor.incidents.pending(limit=128)
+        native = tuple(
+            NativeMappedResult(monitor.result(self._mappings[key].logical_input_id), evidence)
+            for key, evidence in self._native_reports.items()
+        )
+        return states, expiry, monitor.incidents.pending(limit=128), native
 
     async def _cycle(self) -> None:
         async with self._lock:
@@ -518,10 +564,13 @@ class Runtime:
                     )
                     at = datetime.now(UTC)
                     gap, self._gap = self._gap, False
-                    self.states, expiry, events = await self._job(
+                    if gap:
+                        self._native_snapshot = ()
+                    self.states, expiry, events, self._native_snapshot = await self._job(
                         partial(self._take_snapshot, reports, at, gap, self._policy_samples(at))
                     )
                     self.error = None
+                    self.connections.refresh_mapped_local()
                     for scope, event in events:
                         self.hass.bus.async_fire(INCIDENT_EVENT, event.payload)
                         minimum = self.entry.options.get(CONF_MINIMUM_SEVERITY, Severity.WARNING)
@@ -547,12 +596,49 @@ class Runtime:
                 self.error = "Monitoring storage is unavailable"
                 self._gap = True
                 self.states = {}
+                self._native_snapshot = ()
+                self.connections.clear_mapped_local()
                 self._notify_entities()
             if not self._closed and (self._mappings or self._reports):
                 delay = self._poll_interval.total_seconds()
                 if expiry is not None:
                     delay = min(delay, max(0.001, (expiry - datetime.now(UTC)).total_seconds()))
                 self._timer = async_call_later(self.hass, delay, self._wake)
+
+    def reviewable_mapped_candidates(
+        self, *, identity: UUID, now: datetime
+    ) -> tuple[LocalMappedOffer, ...]:
+        """Owner can review only exact event-time native output provenance."""
+        return self.mapped_candidates(
+            {s.result.logical_input_id: s.evidence.source for s in self._native_snapshot},
+            identity=identity,
+            now=now,
+        )
+
+    def mapped_candidates(
+        self, enrolments: Mapping[str, DirectSource], *, identity: UUID, now: datetime
+    ) -> tuple[LocalMappedOffer, ...]:
+        """Project only a reviewed direct source and its exact accepted worker snapshot."""
+        if self._closed or self.error or self._gap:
+            return ()
+        result = []
+        for snapshot in self._native_snapshot:
+            direct = enrolments.get(snapshot.result.logical_input_id)
+            if direct is None:
+                continue
+            offer = project_verified_source(
+                self.hass,
+                self.document,
+                snapshot.result,
+                direct,
+                snapshot.evidence,
+                direct_platforms=frozenset({direct.platform}),
+                identity=identity,
+                now=now,
+            )
+            if offer is not None:
+                result.append(offer)
+        return tuple(result)
 
     def _confirm_delivery(self, scope: str, event_id: str, local: bool) -> None:
         assert self._monitor is not None

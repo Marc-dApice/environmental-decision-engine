@@ -22,11 +22,13 @@ const CALCULATION_QUANTITIES = new Map(Object.values(CALCULATION_RECIPES).flatMa
 // Optional Phase 2 status. Absence of a v2 capability keeps the Phase 1 UI unchanged.
 function mappedConnectionsModel(info, selected = "") {
   if (info?.mapped_protocol !== 2 || !Array.isArray(info.mapped_peers)) return null;
-  const names = new Map((info.peers ?? []).map(peer => [peer.peer_id, peer.display_name]));
+  const base = new Map((info.peers ?? []).map(peer => [peer.peer_id, peer]));
   const local = (info.local_mapped ?? []).filter(spec => typeof spec.logical_id === "string" && spec.value_spec)
     .map(spec => ({id: spec.logical_id, name: spec.value_spec.display_name ?? spec.logical_id}));
-  const peers = info.mapped_peers.filter(peer => names.has(peer.peer_id)).map(peer => ({
-    id: peer.peer_id, name: names.get(peer.peer_id),
+  const peers = info.mapped_peers.filter(peer => base.has(peer.peer_id)).map(peer => ({
+    id: peer.peer_id, name: base.get(peer.peer_id).display_name,
+    pairedExport: base.get(peer.peer_id).sharing === true,
+    pairedReceive: base.get(peer.peer_id).receiving === true,
     exporting: peer.mapped_export_enabled === true, receiving: peer.mapped_receive_enabled === true,
     link: peer.mapped_link_ok === true, error: peer.mapped_error ?? null,
     shares: (peer.mapped_share_ids ?? []).filter(id => typeof id === "string"),
@@ -40,7 +42,28 @@ function mappedConnectionsModel(info, selected = "") {
         observed: row.observed_at ?? null, state: row.state, approval: row.approval,
         destination: row.destination ?? null, usable: row.approval === "approved" && row.usable === true && peer.mapped_link_ok === true})),
   }));
-  return {local, peers, incoming: peers.filter(peer => peer.receiving && (!selected || selected === peer.id))};
+  return {local, peers, controls:info.mapped_controls === true, incoming: peers.filter(peer => peer.receiving && (!selected || selected === peer.id))};
+}
+
+// Convert a bounded native preview to an explicit commit. The server also verifies it.
+function mappedReviewedChange(action, data, review) {
+  if (!review || review.peer_id !== data.peer_id ||
+      typeof review.confirmation !== "string" || !/^[0-9a-f]{64}$/.test(review.confirmation)) return null;
+  if (action === "mapped_preview_share") {
+    if (!Array.isArray(data.share_ids) || !Array.isArray(review.specs) ||
+        new Set(data.share_ids).size !== data.share_ids.length ||
+        review.specs.length !== data.share_ids.length ||
+        !data.share_ids.every(id => review.specs.filter(spec => spec?.logical_id === id && spec?.value_spec).length === 1)) return null;
+    return {action:"mapped_commit_share", data:{peer_id:data.peer_id,share_ids:[...data.share_ids],confirmation:review.confirmation}};
+  }
+  if (action === "mapped_preview_import") {
+    if (review.spec?.logical_id !== data.logical_id || review.spec_revision !== data.revision ||
+        review.destination !== data.destination || review.maximum_age !== data.maximum_age ||
+        typeof review.registered_input_id !== "string" || typeof review.revision !== "string" ||
+        (data.destination === "mapped" && typeof review.mapped_id !== "string")) return null;
+    return {action:"mapped_commit_import", data:{...data,confirmation:review.confirmation}};
+  }
+  return null;
 }
 
 // Summarise only evidence in the active revision. A missing timestamp is unknown,
@@ -1525,6 +1548,24 @@ class EDEMonitoringPanel extends HTMLElement {
     this.#main.append(field("Filter by originating EDE", filter), incoming);
     const mapped = mappedConnectionsModel(info);
     if (mapped) {
+      // Never show working controls unless the native backend explicitly supports them.
+      const previewMapped = (action, data, host, describe, current) => this.#run(async () => {
+        if (this.#connectionsBusy || entry !== this.#entry || !mapped.controls) return;
+        this.#connectionsBusy = true;
+        host.replaceChildren(element("p", "Loading exact preview..."));
+        try {
+          const review = await this.#request("connections", {connection_action:action,connection_data:data});
+          if (entry !== this.#entry || this.#tab !== "EDE Connections" || !host.isConnected ||
+              JSON.stringify(current()) !== JSON.stringify(data)) return;
+          const commit = mappedReviewedChange(action,data,review);
+          if (!commit) throw new Error("The mapped preview changed. Review it again.");
+          host.replaceChildren(element("p", "Preview only. Nothing has been changed."), ...describe(review),
+            button("Confirm exact preview", () => {
+              if (JSON.stringify(current()) !== JSON.stringify(data)) return;
+              change(commit.action, commit.data);
+            }));
+        } finally { this.#connectionsBusy = false; }
+      });
       this.#main.append(element("h3", "Mapped entity exchange (Phase 2)"),
         element("p", "Mapped values remain read-only. Each peer has independent permission, source specification and freshness. Raw input sharing is unchanged."));
       for (const peer of mapped.peers) {
@@ -1533,6 +1574,22 @@ class EDEMonitoringPanel extends HTMLElement {
           element("p", `Mapped sharing: ${peer.exporting ? "enabled" : "off"}; receiving: ${peer.receiving ? "enabled" : "off"}; link: ${peer.link ? "current" : "not current"}`),
           element("p", `Shared mapped entities: ${peer.shares.map(id => mapped.local.find(item => item.id === id)?.name ?? id).join(", ") || "none"}`));
         if (peer.error) details.append(element("p", peer.error));
+        if (mapped.controls) {
+          if (peer.pairedExport && info.port) {
+            const shares = choose(mapped.local.map(item => ({display_name:item.name,input_id:item.id})), peer.shares);
+            const review = element("div");
+            const data = () => ({peer_id:peer.id,share_ids:selection(shares)});
+            shares.addEventListener("change", () => review.replaceChildren());
+            details.append(field("Mapped outputs to share", shares), button("Preview mapped share selection",
+              () => previewMapped("mapped_preview_share",data(),review,
+                r => [element("p", "Receiver: "+peer.name+" ("+peer.id+")"),
+                  ...r.specs.map(spec => element("p", [spec.value_spec.display_name,spec.logical_id,spec.value_spec.data_type,spec.value_spec.unit,spec.semantics,"Expected "+(spec.value_spec.expected_interval_seconds ?? "not declared")+" s"].join(" | ")))],data)),
+              review);
+          }
+          if (peer.exporting) details.append(button("Revoke mapped sharing only", () => change("mapped_revoke_export",{peer_id:peer.id})));
+          if (peer.pairedReceive && !peer.receiving) details.append(button("Enable mapped receiving", () => change("mapped_enable_receive",{peer_id:peer.id})));
+          if (peer.receiving) details.append(button("Revoke mapped receiving only", () => change("mapped_revoke_receive",{peer_id:peer.id})));
+        }
         this.#main.append(details);
       }
       this.#main.append(element("h3", "Incoming mapped entities"));
@@ -1556,8 +1613,25 @@ class EDEMonitoringPanel extends HTMLElement {
               element("p", `Destination: ${row.destination ?? "not selected"}`));
             if (row.options.length) card.append(element("p", `Allowed values: ${row.options.join(", ")}`));
             if (row.bounds) card.append(element("p", `Bounds: ${row.bounds.minimum ?? "none"} to ${row.bounds.maximum ?? "none"}`));
-            // The native owner-reviewed commit is a separate acceptance gate.
-            if (row.approval !== "approved") card.append(element("p", "Review required: receive as a registered input or as a mapped entity when native activation is available."));
+            if (mapped.controls) {
+              if (row.approval !== "approved") {
+                const destination = element("select");
+                for (const [value,label] of [["input","Registered input"],["mapped","Mapped entity"]]) {
+                  const option = element("option",label); option.value = value; destination.append(option);
+                }
+                const age = input(); age.type = "number"; age.min = 1; age.max = row.maxAge; age.value = row.maxAge;
+                const review = element("div");
+                const data = () => ({peer_id:peer.id,logical_id:row.id,revision:row.revision,destination:destination.value,maximum_age:Number(age.value)});
+                for (const control of [destination,age]) control.addEventListener("change", () => review.replaceChildren());
+                card.append(field("Destination",destination),field("Maximum source age (seconds)",age),
+                  button("Preview mapped import", () => previewMapped("mapped_preview_import",
+                    data(),review, r => [element("p", "Origin: "+peer.name+" ("+peer.id+"), specification "+r.spec_revision),
+                      element("p", "Register "+r.registered_input_id),
+                      element("p", r.mapped_id ? "Create mapped entity "+r.mapped_id : "Register as input only"),
+                      element("p", "Max age "+r.maximum_age+" seconds; configuration revision "+r.revision)],data)), review);
+              }
+              card.append(button("Withhold mapped entity", () => change("mapped_reject_import",{peer_id:peer.id,logical_id:row.id})));
+            } else if (row.approval !== "approved") card.append(element("p", "Review required: receive as a registered input or as a mapped entity when native activation is available."));
             rows.append(card);
           }
         }

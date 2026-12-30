@@ -6,17 +6,22 @@ from datetime import UTC, datetime
 from functools import partial
 from ipaddress import IPv4Interface
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from sqlite3 import Error as SQLiteError
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlsplit
 from uuid import UUID
 
 from homeassistant.components.network import async_get_adapters
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from .core.configuration import EDEConfiguration
 from .core.connections import IncomingInputs, LocalReading
 from .core.errors import ContractError
+from .core.mapped_exchange import LocalMappedOffer
+from .core.normalization import SourceReport
 from .peer_identity import certificate_info, open_store, server_certificate
-from .peer_lan import LANListener, check_peer_address, local_network, pull_peer
+from .peer_lan import LANListener, check_peer_address, local_network, pull_mapped_peer, pull_peer
+from .peer_mapped_native import NativeMappedCoordinator
 from .peer_projection import project_local, remote_registration
 from .peer_store import AcceptedPeerReading, PeerStore
 from .peer_transport import PeerTransportError
@@ -42,10 +47,47 @@ class Connections:
         self.certificate = ""
         self.fingerprint = ""
         self.local: tuple[LocalReading, ...] = ()
+        self.mapped: NativeMappedCoordinator | None = None
+        self.mapped_local: tuple[LocalMappedOffer, ...] = ()
+        self._mapped_link_current = False
         self.accepted: dict[str, AcceptedPeerReading] = {}
         self.lock = asyncio.Lock()
         self.task: asyncio.Task[None] | None = None
         self.error: str | None = None
+
+    def install_isolated_mapped(self, coordinator: NativeMappedCoordinator) -> None:
+        """Test/isolated provisioning hook only; never an admin or automatic migration path."""
+        if (
+            self.network is not None
+            or self.store is not coordinator.store.base
+            or not coordinator.store.base.isolated
+        ):
+            raise ContractError(
+                "Mapped capability needs an independently provisioned isolated store"
+            )
+        self.mapped = coordinator
+
+    def clear_mapped_local(self) -> None:
+        self.mapped_local = ()
+
+    def refresh_mapped_local(self) -> None:
+        # A worker thread receives this immutable projection; it never reads HA state directly.
+        if self.mapped is not None and self.network is not None and self.listener is not None:
+            try:
+                self.mapped_local = self.mapped.candidates(datetime.now(UTC))
+            except (ContractError, ValueError):
+                self.clear_mapped_local()
+
+    def bound_mapped_reports(
+        self, active: EDEConfiguration, now: datetime
+    ) -> dict[str, SourceReport]:
+        if self.mapped is None or self.network is None or not self._mapped_link_current:
+            return {}
+        try:
+            return self.mapped.bound_reports(active, now)
+        except (ContractError, OSError, PermissionError, SQLiteError):
+            # Mapped store damage does not invalidate v1 raw imports.
+            return {}
 
     async def prepare(self) -> None:
         if self.store is None:
@@ -62,7 +104,13 @@ class Connections:
         listener = None
         if port:
             context, pem, pin = await asyncio.to_thread(server_certificate, self.directory, address)
-            listener = LANListener(self.store, network, lambda: self.local)
+            listener = LANListener(
+                self.store,
+                network,
+                lambda: self.local,
+                mapped_store=self.mapped.store if self.mapped is not None else None,
+                mapped_offers=(lambda: self.mapped_local) if self.mapped is not None else None,
+            )
             await listener.start(port, context)
             self.certificate, self.fingerprint = pem, pin
         self.network, self.listener, self.port = network, listener, port
@@ -87,6 +135,8 @@ class Connections:
         self.network = None
         self.accepted = {}
         self.local = ()
+        self.clear_mapped_local()
+        self._mapped_link_current = False
         if self.task is not None:
             self.task.cancel()
             await asyncio.gather(self.task, return_exceptions=True)
@@ -107,6 +157,8 @@ class Connections:
                 self.error = "Connection refresh failed; imported inputs withheld"
                 self.accepted = {}
                 self.local = ()
+                self.clear_mapped_local()
+                self._mapped_link_current = False
                 self.runtime._wake()
             await asyncio.sleep(10)
 
@@ -116,9 +168,11 @@ class Connections:
         if local_network(str(self.network.ip), await async_get_adapters(self.hass)) != self.network:
             raise ContractError("LAN interface changed")
         self.local = project_local(self.hass, self.runtime.document, self.store.identity)
+        self.refresh_mapped_local()
         peers = await asyncio.to_thread(self.store.overview)
         if not any(row["receiving"] for row in peers):
             self.accepted = {}
+            self._mapped_link_current = False
             return
         # Limited parallelism so one unresponsive peer cannot starve every other peer.
         semaphore = asyncio.Semaphore(4)
@@ -134,6 +188,25 @@ class Connections:
 
         await asyncio.gather(*(fetch(row) for row in peers))
         self.accepted = await asyncio.to_thread(self._collect)
+        if self.mapped is not None:
+            mapped_store = self.mapped.store
+
+            async def fetch_mapped(row: dict[str, object]) -> None:
+                if row["mapped_receive_enabled"]:
+                    async with semaphore:
+                        with suppress(PeerTransportError, ContractError, PermissionError):
+                            await pull_mapped_peer(
+                                session, mapped_store, UUID(str(row["peer_id"])), network
+                            )
+
+            try:
+                mapped_peers = await asyncio.to_thread(
+                    mapped_store.status, active=self.runtime.document, now=datetime.now(UTC)
+                )
+                await asyncio.gather(*(fetch_mapped(row) for row in mapped_peers))
+                self._mapped_link_current = True
+            except (ContractError, OSError, PermissionError, SQLiteError):
+                self._mapped_link_current = False
         self.runtime._wake()
 
     def _collect(self) -> dict[str, AcceptedPeerReading]:
@@ -169,6 +242,12 @@ class Connections:
             if self.store
             else ()
         )
+        mapped_info = await self.mapped.status() if self.mapped is not None else {}
+        if not self._mapped_link_current and "mapped_peers" in mapped_info:
+            for peer in cast(list[dict[str, object]], mapped_info["mapped_peers"]):
+                peer["mapped_link_ok"] = False
+                for row in cast(list[dict[str, object]], peer["mapped_incoming"]):
+                    row["usable"] = False
         return {
             "identity": str(self.store.identity) if self.store else None,
             "addresses": addresses,
@@ -180,6 +259,7 @@ class Connections:
             "peers": peers,
             "local_inputs": [row.reading.spec.to_wire() for row in local],
             "error": self.error,
+            **mapped_info,
         }
 
     def _status_peers(self) -> list[dict[str, object]]:
@@ -225,6 +305,18 @@ class Connections:
                 return await self.status()
             if self.store is None or self.network is None:
                 raise ContractError("Activate a LAN interface first")
+            if action.startswith("mapped_"):
+                if self.mapped is None:
+                    raise ContractError("Mapped connection controls are not enabled")
+                if (
+                    action in {"mapped_preview_share", "mapped_commit_share"}
+                    and self.listener is None
+                ):
+                    raise ContractError("Enable the exporting listener first")
+                result = await self.mapped.command(action, data)
+                self.refresh_mapped_local()
+                self.runtime._wake()
+                return result
             peer = UUID(str(data["peer_id"]))
             if action in {"pair_export", "pair_import"} and (
                 not isinstance(data.get("name"), str)

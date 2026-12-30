@@ -3,6 +3,7 @@
 import asyncio
 import ssl
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from datetime import UTC, datetime
 from functools import partial
 from ipaddress import IPv4Address, IPv4Interface
@@ -15,9 +16,11 @@ from aiohttp import ClientError, ClientSession, ClientTimeout, Fingerprint, web
 
 from .core.connections import MAX_BYTES, LocalReading, lan_endpoint
 from .core.errors import ContractError
+from .core.mapped_exchange import LocalMappedOffer
 from .peer_identity import certificate_info
+from .peer_mapped_store import MappedPeerStore
 from .peer_store import PeerRateLimited, PeerStore
-from .peer_transport import SNAPSHOT_PATH, PeerTransportError
+from .peer_transport import MAPPED_PATH, SNAPSHOT_PATH, PeerTransportError
 
 
 def local_network(address: str, adapters: Sequence[Mapping[str, Any]]) -> IPv4Interface:
@@ -49,6 +52,53 @@ def check_peer_address(network: IPv4Interface, address: str) -> str:
     return str(ip)
 
 
+async def _pull_snapshot(
+    session: ClientSession,
+    *,
+    origin: str,
+    token: str,
+    certificate: str,
+    fingerprint: str,
+    identity: UUID,
+    network: IPv4Interface,
+    path: str,
+) -> bytes:
+    """Shared pinned GET behavior; never accept redirects or oversized/compressed bodies."""
+    route = urlsplit(origin)
+    check_peer_address(network, str(route.hostname))
+    if certificate_info(certificate, str(route.hostname)) != fingerprint:
+        raise PeerTransportError("certificate pin changed")
+    async with session.get(
+        origin + path,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "X-EDE-Receiver": str(identity),
+            "Accept": "application/json",
+            "Cache-Control": "no-store",
+        },
+        ssl=Fingerprint(bytes.fromhex(fingerprint)),
+        allow_redirects=False,
+        timeout=ClientTimeout(total=5),
+        auto_decompress=False,
+    ) as response:
+        if (
+            response.status != 200
+            or response.content_type != "application/json"
+            or response.headers.get("Content-Encoding") not in (None, "identity")
+            or response.content_length is None
+            or response.content_length > MAX_BYTES
+        ):
+            raise PeerTransportError("invalid peer response")
+        body = bytearray()
+        async for chunk in response.content.iter_chunked(16384):
+            body.extend(chunk)
+            if len(body) > MAX_BYTES:
+                raise PeerTransportError("oversized peer response")
+        if len(body) != response.content_length:
+            raise PeerTransportError("incomplete peer response")
+        return bytes(body)
+
+
 async def pull_peer(
     session: ClientSession,
     store: PeerStore,
@@ -60,43 +110,21 @@ async def pull_peer(
         store.pull_configuration, peer
     )
     try:
-        route = urlsplit(origin)
-        check_peer_address(network, str(route.hostname))
-        if certificate_info(certificate, str(route.hostname)) != fingerprint:
-            raise PeerTransportError("certificate pin changed")
-        async with session.get(
-            origin + SNAPSHOT_PATH,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "X-EDE-Receiver": str(store.identity),
-                "Accept": "application/json",
-                "Cache-Control": "no-store",
-            },
-            ssl=Fingerprint(bytes.fromhex(fingerprint)),
-            allow_redirects=False,
-            timeout=ClientTimeout(total=5),
-            auto_decompress=False,
-        ) as response:
-            if (
-                response.status != 200
-                or response.content_type != "application/json"
-                or response.headers.get("Content-Encoding") not in (None, "identity")
-                or response.content_length is None
-                or response.content_length > MAX_BYTES
-            ):
-                raise PeerTransportError("invalid peer response")
-            body = bytearray()
-            async for chunk in response.content.iter_chunked(16384):
-                body.extend(chunk)
-                if len(body) > MAX_BYTES:
-                    raise PeerTransportError("oversized peer response")
-            if len(body) != response.content_length:
-                raise PeerTransportError("incomplete peer response")
+        body = await _pull_snapshot(
+            session,
+            origin=origin,
+            token=token,
+            certificate=certificate,
+            fingerprint=fingerprint,
+            identity=store.identity,
+            network=network,
+            path=SNAPSHOT_PATH,
+        )
         await asyncio.to_thread(
             partial(
                 store.receive,
                 peer,
-                bytes(body),
+                body,
                 now=datetime.now(UTC),
                 expected_pin=fingerprint,
                 expected_version=version,
@@ -107,6 +135,46 @@ async def pull_peer(
         raise PeerTransportError("peer exchange failed") from None
 
 
+async def pull_mapped_peer(
+    session: ClientSession,
+    store: MappedPeerStore,
+    peer: UUID,
+    network: IPv4Interface,
+) -> None:
+    """Native asynchronous v2 transfer; no fallback and no v1 receipt mutation."""
+    origin, token, certificate, fingerprint, version = await asyncio.to_thread(
+        store.pull_configuration, peer
+    )
+    try:
+        body = await _pull_snapshot(
+            session,
+            origin=origin,
+            token=token,
+            certificate=certificate,
+            fingerprint=fingerprint,
+            identity=store.base.identity,
+            network=network,
+            path=MAPPED_PATH,
+        )
+        await asyncio.to_thread(
+            partial(
+                store.receive,
+                peer,
+                body,
+                now=datetime.now(UTC),
+                expected_pin=fingerprint,
+                expected_version=version,
+            )
+        )
+    except (ClientError, TimeoutError, OSError, PermissionError, ContractError, ValueError):
+        # An independently revoked/rotated pairing must not mutate the new generation.
+        with suppress(PermissionError, ContractError):
+            await asyncio.to_thread(
+                partial(store.disconnect, peer, now=datetime.now(UTC), expected_version=version)
+            )
+        raise PeerTransportError("mapped peer exchange failed") from None
+
+
 class LANListener:
     """Single read-only route, dedicated TLS port, bounded authenticated snapshots."""
 
@@ -115,19 +183,31 @@ class LANListener:
         store: PeerStore,
         network: IPv4Interface,
         readings: Callable[[], tuple[LocalReading, ...]],
+        *,
+        mapped_store: MappedPeerStore | None = None,
+        mapped_offers: Callable[[], tuple[LocalMappedOffer, ...]] | None = None,
     ) -> None:
+        if (mapped_store is None) != (mapped_offers is None) or (
+            mapped_store is not None
+            and (mapped_store.base is not store or not network.ip.is_loopback)
+        ):
+            raise ContractError("mapped route requires the exact same isolated pairing store")
+        self.mapped_store = mapped_store
+        self.mapped_offers = mapped_offers
         self.store = store
         self.network = network
         self.readings = readings
         self.runner: web.AppRunner | None = None
         self.lock = asyncio.Lock()
-        self.last_seen: dict[UUID, float] = {}
+        self.last_seen: dict[tuple[str, UUID], float] = {}
 
     async def start(self, port: int, context: ssl.SSLContext) -> None:
         if self.runner is not None or not 1024 <= port <= 65535:
             raise ContractError("invalid or already active listener")
         app = web.Application(client_max_size=1024)
         app.router.add_get(SNAPSHOT_PATH, self._get, allow_head=False)
+        if self.mapped_store is not None:
+            app.router.add_get(MAPPED_PATH, self._get, allow_head=False)
         runner = web.AppRunner(app, access_log=None, shutdown_timeout=2, keepalive_timeout=5)
         await runner.setup()
         try:
@@ -173,26 +253,43 @@ class LANListener:
             # Snapshot candidates are a previously assembled immutable local projection.
             # Do not call the HA state machine from the executor thread.
             candidates = self.readings
+            request_key = (request.path, peer)
 
             def allow_request() -> bool:
                 tick = monotonic()
-                if tick - self.last_seen.get(peer, -60) < 5:
+                if tick - self.last_seen.get(request_key, -60) < 5:
                     return False
-                self.last_seen[peer] = tick
+                self.last_seen[request_key] = tick
                 return True
 
             try:
-                payload = await asyncio.to_thread(
-                    partial(
-                        self.store.export_snapshot,
-                        peer,
-                        address,
-                        auth[0][7:],
-                        candidates,
-                        now=datetime.now(UTC),
-                        allow_request=allow_request,
+                if request.path == MAPPED_PATH:
+                    if self.mapped_store is None or self.mapped_offers is None:
+                        return reply(404)
+                    payload = await asyncio.to_thread(
+                        partial(
+                            self.mapped_store.export_snapshot,
+                            peer,
+                            address,
+                            auth[0][7:],
+                            self.mapped_offers,
+                            now=datetime.now(UTC),
+                            allow_request=allow_request,
+                            require_reviewed=True,
+                        )
                     )
-                )
+                else:
+                    payload = await asyncio.to_thread(
+                        partial(
+                            self.store.export_snapshot,
+                            peer,
+                            address,
+                            auth[0][7:],
+                            candidates,
+                            now=datetime.now(UTC),
+                            allow_request=allow_request,
+                        )
+                    )
             except PeerRateLimited:
                 return reply(429)
             except PermissionError:

@@ -5,17 +5,19 @@ import plans separate from the existing v1 wire/approval records. Pairing
 rotation/revocation fails closed; no automatic enrolment or migration.
 """
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import datetime, timedelta
+from hashlib import sha256
 from hmac import compare_digest
 from json import dumps, loads
+from re import fullmatch
 from sqlite3 import Connection, OperationalError
 from typing import Any
 from uuid import UUID
 
 from .core.configuration import EDEConfiguration
-from .core.connections import MAX_BYTES, MAX_READINGS, _integer
+from .core.connections import MAX_BYTES, MAX_READINGS, _canonical, _integer
 from .core.errors import ContractError
 from .core.identifiers import validate_dotted_identifier
 from .core.mapped_exchange import (
@@ -42,7 +44,7 @@ class MappedPeerStore:
         self.base = base
         try:
             with base._transaction() as db:
-                if db.execute("SELECT version FROM mapped_meta").fetchall() != [(1,)]:
+                if db.execute("SELECT version FROM mapped_meta").fetchall() != [(2,)]:
                     raise ContractError("mapped checkpoint schema mismatch")
         except OperationalError as exc:
             raise ContractError("mapped receiver not provisioned") from exc
@@ -53,7 +55,7 @@ class MappedPeerStore:
             raise ContractError("mapped receiver candidate is isolated-only")
         with base._transaction() as db:
             db.execute("CREATE TABLE mapped_meta(version INTEGER NOT NULL)")
-            db.execute("INSERT INTO mapped_meta VALUES (1)")
+            db.execute("INSERT INTO mapped_meta VALUES (2)")
             db.execute("""CREATE TABLE mapped_receive (
                 peer TEXT PRIMARY KEY REFERENCES peer(id),
                 pull_version INTEGER NOT NULL, enabled INTEGER NOT NULL,
@@ -67,9 +69,62 @@ class MappedPeerStore:
                 sequence INTEGER NOT NULL DEFAULT 0,
                 shares TEXT NOT NULL
             )""")
+            db.execute("""CREATE TABLE mapped_export_review (
+                peer TEXT NOT NULL REFERENCES peer(id), logical TEXT NOT NULL,
+                revision TEXT NOT NULL, PRIMARY KEY(peer,logical)
+            )""")
         return cls(base)
 
     def enable_export(self, peer: UUID, shares: frozenset[str]) -> None:
+        """Isolated reference sharing; native route requires exact reviewed revisions."""
+        self._enable_export(peer, shares, {})
+
+    @staticmethod
+    def _review_token(
+        db: Connection, peer: UUID, revisions: Mapping[str, str], now: datetime
+    ) -> str:
+        require_aware(now, "now")
+        if any(
+            not isinstance(rev, str) or not fullmatch(r"[0-9a-f]{64}", rev)
+            for rev in revisions.values()
+        ):
+            raise ContractError("invalid reviewed mapped revision")
+        pair = db.execute(
+            "SELECT export_hash,export_ip,export_expires FROM peer WHERE id=?", (str(peer),)
+        ).fetchone()
+        if (
+            pair is None
+            or any(item is None for item in pair)
+            or now >= datetime.fromisoformat(pair[2])
+        ):
+            raise PermissionError("mapped export has no current pairing")
+        # The secret-derived marker is opaque, never the bearer/hash itself.
+        return sha256(_canonical([str(peer), list(pair), dict(revisions)])).hexdigest()
+
+    def preview_export(self, peer: UUID, revisions: Mapping[str, str], *, now: datetime) -> str:
+        """Read-only pairing-bound owner preview; does not enable sharing."""
+        with self.base._transaction() as db:
+            return self._review_token(db, peer, revisions, now)
+
+    def enable_reviewed_export(
+        self, peer: UUID, revisions: Mapping[str, str], *, confirmation: str, now: datetime
+    ) -> None:
+        """Native consent grants only the exact reviewed mapping and physical binding digest."""
+        if not isinstance(confirmation, str) or not fullmatch(r"[0-9a-f]{64}", confirmation):
+            raise PermissionError("mapped export preview required")
+        self._enable_export(
+            peer, frozenset(revisions), revisions, confirmation=confirmation, now=now
+        )
+
+    def _enable_export(
+        self,
+        peer: UUID,
+        shares: frozenset[str],
+        revisions: Mapping[str, str],
+        *,
+        confirmation: str | None = None,
+        now: datetime | None = None,
+    ) -> None:
         """Explicit v2 sharing; v1 shares remain unchanged."""
         if len(shares) > MAX_READINGS:
             raise ContractError("too many mapped shares")
@@ -81,6 +136,11 @@ class MappedPeerStore:
             pair = db.execute("SELECT export_hash FROM peer WHERE id=?", (str(peer),)).fetchone()
             if pair is None or pair[0] is None:
                 raise PermissionError("mapped export has no base pairing")
+            if confirmation is not None and (
+                now is None
+                or not compare_digest(confirmation, self._review_token(db, peer, revisions, now))
+            ):
+                raise PermissionError("mapped export preview changed")
             prior = db.execute(
                 "SELECT sequence FROM mapped_export WHERE peer=?", (str(peer),)
             ).fetchone()
@@ -88,6 +148,11 @@ class MappedPeerStore:
             db.execute(
                 "INSERT OR REPLACE INTO mapped_export VALUES (?,?,?,?,?)",
                 (str(peer), pair[0], 1, seq, dumps(sorted(shares))),
+            )
+            db.execute("DELETE FROM mapped_export_review WHERE peer=?", (str(peer),))
+            db.executemany(
+                "INSERT INTO mapped_export_review VALUES (?,?,?)",
+                [(str(peer), logical, revision) for logical, revision in revisions.items()],
             )
 
     def export_snapshot(
@@ -99,6 +164,7 @@ class MappedPeerStore:
         *,
         now: datetime,
         allow_request: Callable[[], bool] = lambda: True,
+        require_reviewed: bool = False,
     ) -> bytes:
         """Authenticate before reading the selected mapped outputs or allocating sequence."""
         require_aware(now, "now")
@@ -124,20 +190,34 @@ class MappedPeerStore:
                 or now >= datetime.fromisoformat(row[2])
             ):
                 raise PermissionError("mapped peer authentication or v2 consent failed")
+            shares = frozenset(loads(row[6]))
+            revisions = dict(
+                db.execute(
+                    "SELECT logical,revision FROM mapped_export_review WHERE peer=?", (str(peer),)
+                ).fetchall()
+            )
+            if require_reviewed and set(revisions) != shares:
+                raise PermissionError("native mapped sharing requires exact reviewed offers")
             if not allow_request():
                 raise PeerRateLimited("mapped peer rate limited")
             sequence = int(row[5]) + 1
             if sequence > MAX_SEQUENCE:
                 raise ContractError("mapped sequence exhausted")
-            body = build_mapped_snapshot(
-                self.base.identity, peer, sequence, frozenset(loads(row[6])), candidates(), now=now
-            )
+            items = candidates()
+            if require_reviewed:
+                items = tuple(
+                    item
+                    for item in items
+                    if revisions.get(item.offer.spec.logical_id) == item.offer.spec.revision
+                )
+            body = build_mapped_snapshot(self.base.identity, peer, sequence, shares, items, now=now)
             db.execute("UPDATE mapped_export SET sequence=? WHERE peer=?", (sequence, str(peer)))
             return body
 
     def revoke_export(self, peer: UUID) -> None:
         with self.base._transaction() as db:
             db.execute("UPDATE mapped_export SET enabled=0,shares='[]' WHERE peer=?", (str(peer),))
+            db.execute("DELETE FROM mapped_export_review WHERE peer=?", (str(peer),))
 
     def _pair(self, db: Connection, peer: UUID) -> tuple[int, str]:
         row = db.execute(
@@ -327,6 +407,23 @@ class MappedPeerStore:
         with self._model(peer, now) as (_, model):
             return tuple(offer for (owner, _), offer in model._offers.items() if owner == peer)
 
+    def preview_plan(
+        self,
+        peer: UUID,
+        logical: str,
+        revision: str,
+        *,
+        destination: str,
+        maximum_age: int,
+        now: datetime,
+    ) -> tuple[ImportPlan, int]:
+        """Read-only reviewed import plan; discard the transient in-memory pending change."""
+        with self._model(peer, now) as (db, model):
+            plan = model.accept(
+                peer, logical, revision, destination=destination, maximum_age=maximum_age, now=now
+            )
+            return plan, self._pair(db, peer)[0]
+
     def accept(
         self,
         peer: UUID,
@@ -336,8 +433,11 @@ class MappedPeerStore:
         destination: str,
         maximum_age: int,
         now: datetime,
+        expected_version: int | None = None,
     ) -> ImportPlan:
         with self._model(peer, now) as (db, model):
+            if expected_version is not None and self._pair(db, peer)[0] != expected_version:
+                raise PermissionError("mapped pairing changed after preview")
             plan = model.accept(
                 peer, logical, revision, destination=destination, maximum_age=maximum_age, now=now
             )
@@ -357,6 +457,20 @@ class MappedPeerStore:
         with self._model(plan.peer, now) as (db, model):
             model.activate(plan, previous=previous, activated=activated, now=now)
             self._save(db, plan.peer, model)
+
+    def reject_import(self, peer: UUID, logical: str, *, now: datetime) -> None:
+        """Withhold this value; the owner's active configuration is never deleted."""
+        with self._model(peer, now) as (db, model):
+            model.reject(peer, logical)
+            self._save(db, peer, model)
+
+    def cancel_pending(self, plan: ImportPlan, *, now: datetime) -> None:
+        """Clear only this failed pending approval; never remove a newer owner's review."""
+        with self._model(plan.peer, now) as (db, model):
+            key = (plan.peer, plan.spec.logical_id)
+            if model._pending.get(key) == plan:
+                model.reject(plan.peer, plan.spec.logical_id)
+                self._save(db, plan.peer, model)
 
     def report(self, peer: UUID, logical: str, *, now: datetime) -> SourceReport | None:
         try:

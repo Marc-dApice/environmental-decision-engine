@@ -5,8 +5,9 @@ and registry evidence together; never use a later poll timestamp as freshness.
 The first native slice permits a single owner-reviewed direct source only.
 """
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
+from hashlib import sha256
 from uuid import UUID
 
 from homeassistant.const import ATTR_RESTORED, ATTR_UNIT_OF_MEASUREMENT
@@ -14,6 +15,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 
 from .core.configuration import EDEConfiguration
+from .core.connections import _canonical
+from .core.contracts import SourceMapping
 from .core.mapped_exchange import LocalMappedOffer, project_mapped
 from .core.normalization import SourceReport, normalize_report
 from .core.observation import require_aware
@@ -40,6 +43,36 @@ class AcceptedNativeEvidence:
     mapping_id: str
     report: SourceReport
     last_reported: datetime
+    source: DirectSource
+
+
+@dataclass(frozen=True, slots=True)
+class NativeMappedResult:
+    """One immutable worker result and the exact accepted HA report behind it."""
+
+    result: ResolvedInput
+    evidence: AcceptedNativeEvidence
+
+
+def capture_source(
+    registry: er.EntityRegistry, mapping: SourceMapping, entity: str
+) -> DirectSource | None:
+    """Capture registry provenance on the HA event loop when the report arrives."""
+    entry = registry.async_get(mapping.registry_id or entity)
+    if (
+        entry is None
+        or entry.entity_id != entity
+        or entry.disabled_by is not None
+        or not entry.id
+        or not entry.config_entry_id
+        or not entry.device_id
+        or entry.platform != mapping.integration_domain
+        or entry.platform in _BLOCKED_PLATFORMS
+    ):
+        return None
+    return DirectSource(
+        mapping.identifier, entry.id, entry.platform, entry.config_entry_id, entry.device_id
+    )
 
 
 def project_verified_source(
@@ -70,7 +103,8 @@ def project_verified_source(
         return None  # lineage/fallback epochs require a separately reviewed design
     mapping = mappings[0]
     if (
-        mapping.identifier != enrolment.mapping_id
+        evidence.source != enrolment
+        or mapping.identifier != enrolment.mapping_id
         or mapping.identifier != evidence.mapping_id
         or mapping.integration_domain != enrolment.platform
         or enrolment.platform not in direct_platforms
@@ -140,6 +174,22 @@ def project_verified_source(
         or result.value != obs.normalized_value
     ):
         return None
-    return project_mapped(
+    offer = project_mapped(
         config, result, identity=identity, now=now, ha_reported_at=evidence.last_reported
+    )
+    if offer is None:
+        return None
+    # Legacy registrations may omit the registry ID. Bind its exact reviewed physical
+    # identity too (opaque digest only on the wire); a similar-looking replacement
+    # must not inherit a peer's consent.
+    binding = sha256(
+        _canonical([offer.offer.spec.value_spec.binding_revision, asdict(enrolment)])
+    ).hexdigest()
+    value_spec = replace(offer.offer.spec.value_spec, binding_revision=binding)
+    spec = replace(offer.offer.spec, value_spec=value_spec)
+    return replace(
+        offer,
+        offer=replace(
+            offer.offer, spec=spec, reading=replace(offer.offer.reading, spec=value_spec)
+        ),
     )
