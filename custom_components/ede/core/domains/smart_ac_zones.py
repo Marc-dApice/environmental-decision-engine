@@ -11,6 +11,7 @@ from typing import Literal
 Mode = Literal["cool", "heat"]
 Period = Literal["day", "night"]
 ExtremeMode = Literal["none", "bias", "narrow"]
+EligibilityMode = Literal["measured_occupancy", "owner_schedule"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,6 +22,8 @@ class ZoneConfig:
     night_rank: int
     min_offset: float = -2
     max_offset: float = 2
+    # Explicit owner-authored periods are not measured occupancy.
+    eligible_periods: tuple[Period, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,6 +45,7 @@ class ZonePolicyConfig:
     open_door_groups: tuple[str, ...] = ()
     unused_rank_penalty: int = 100
     door_rank_penalty: int = 100
+    eligibility_mode: EligibilityMode = "measured_occupancy"
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +63,9 @@ class ZoneDecision:
     reason: str
     reset_requested: bool = False
     offset_reason: str = "unchanged"
+    occupancy: bool | None = None
+    eligible_by_owner_policy: bool | None = None
+    eligibility_source: str = "measured_occupancy"
 
 
 def _finite(value: float | None) -> bool:
@@ -86,6 +93,12 @@ def evaluate_zone(
     """
     reset = previous_period == "day" and period == "night"
     request = observation.requested_offset
+    owner_mode = policy.eligibility_mode == "owner_schedule"
+    eligibility = (
+        period in zone.eligible_periods
+        if owner_mode and zone.eligible_periods is not None and period in ("day", "night")
+        else None
+    )
 
     def hold(reason: str) -> ZoneDecision:
         return ZoneDecision(
@@ -101,6 +114,9 @@ def evaluate_zone(
             None,
             reason,
             reset,
+            occupancy=observation.occupied,
+            eligible_by_owner_policy=eligibility,
+            eligibility_source=policy.eligibility_mode,
         )
 
     if (
@@ -125,6 +141,15 @@ def evaluate_zone(
         or mode not in ("cool", "heat")
         or period not in ("day", "night")
         or policy.extreme_mode not in ("none", "bias", "narrow")
+        or policy.eligibility_mode not in ("measured_occupancy", "owner_schedule")
+        or (
+            owner_mode
+            and (
+                zone.eligible_periods is None
+                or any(p not in ("day", "night") for p in zone.eligible_periods)
+            )
+        )
+        or (not owner_mode and zone.eligible_periods is not None)
         or (
             policy.extreme_mode != "none"
             and (
@@ -174,7 +199,7 @@ def evaluate_zone(
     target = house_target + effective
     lower, upper = target - policy.variance, target + policy.variance
     rank = zone.day_rank if period == "day" else zone.night_rank
-    if observation.occupied is not True:
+    if observation.occupied is False or (not owner_mode and observation.occupied is None):
         rank += policy.unused_rank_penalty
     if zone.group in policy.open_door_groups and door_open is not False:
         rank += policy.door_rank_penalty
@@ -184,7 +209,12 @@ def evaluate_zone(
         reason = "manual_override" if observation.override is True else "unknown_override"
     elif observation.temperature is None or not _finite(observation.temperature):
         reason = "unknown_temperature"
-    elif observation.occupied is None:
+    elif owner_mode and eligibility is None:
+        reason = "unknown_owner_eligibility"
+    elif owner_mode and eligibility is False:
+        call = False
+        reason = "owner_schedule_ineligible"
+    elif not owner_mode and observation.occupied is None:
         reason = "unknown_occupancy"
     else:
         if mode == "cool":
@@ -220,4 +250,7 @@ def evaluate_zone(
         reason,
         reset,
         offset_reason,
+        observation.occupied,
+        eligibility,
+        policy.eligibility_mode,
     )

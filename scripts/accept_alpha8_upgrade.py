@@ -23,7 +23,7 @@ async def phase(config: Path, kind: str, port: int) -> None:
         from custom_components.ede import EDE_VERSION
 
         if kind == "base":
-            assert EDE_VERSION in {"0.1.0-alpha.8", "0.1.0-alpha.19"}
+            assert EDE_VERSION in {"0.1.0-alpha.8", "0.1.0-alpha.19", "0.1.0-alpha.20"}
             flow = await hass.config_entries.flow.async_init("ede", context={"source": "user"})
             created = await hass.config_entries.flow.async_configure(
                 flow["flow_id"], {"name": "Synthetic upgrade"}
@@ -97,7 +97,12 @@ async def phase(config: Path, kind: str, port: int) -> None:
                 )
             )
         else:
-            assert EDE_VERSION in {"0.1.0-alpha.17", "0.1.0-alpha.19", "0.1.0-alpha.20"}
+            assert EDE_VERSION in {
+                "0.1.0-alpha.17",
+                "0.1.0-alpha.19",
+                "0.1.0-alpha.20",
+                "0.1.0-alpha.21",
+            }
             evidence = json.loads((config / "evidence.json").read_text())
             entry = hass.config_entries.async_get_entry(evidence["entry"])
             assert entry is not None and entry.state.value == "loaded"

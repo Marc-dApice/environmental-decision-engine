@@ -1,3 +1,9 @@
+# EDE v0.1.0-alpha.21 - offline review candidate
+
+Optional passive display and owner schedule eligibility remain disabled unless explicitly configured. Existing v1 and mapped peer behavior is unchanged. Display evidence never supplies rule inputs or proves physical airflow. The native control adapter is dormant, with no registered service, scheduler, arm entry point or import from the runtime. No automatic physical commands, manual override changes or deployment approval are included. Owner-reviewed configuration and physical commissioning are separate gates; no existing peer or owner setting is altered by installing alone.
+
+Rollback: restore the previous exact document and explicit peer options before reverting to Alpha20; retain previous packaging and store backup. Never revert a live controller while commands are pending. This build is a review candidate, not approved for CI, release or installation.
+
 # EDE v0.1.0-alpha.20 - unpublished candidate
 
 This candidate combines a narrow raw-wire compatibility correction with explicit typed source transforms and opt-in mapped-peer exchange. The ordinary unmarked peer store remains v1 only. No device service, control adapter, actuator permission or remote management is added. Existing owner-policy snapshot and physical report freshness semantics are unchanged. A receiver-only pilot requires a separately reviewed copy migration and backup; rollback is allowed only while mapped state remains unused.

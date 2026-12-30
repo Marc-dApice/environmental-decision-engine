@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-alpha.21 (offline review candidate)
+
+- Optional passive MQTT display evidence over the existing scoped TLS peer channel, disabled by default and never usable as decision input or physical confirmation.
+- Optional explicit owner schedule eligibility, separate from measured occupancy; previous behavior remains the default. Whole-system and individual overrides retain priority and unknown inputs remain withheld.
+- Dormant native Smart AC control/commissioning code with no runtime connection, service registration, automatic dispatch or arm entry point. Requires separate physical evidence, review and exclusive-owner handover before use.
+
 ## 0.1.0-alpha.20 (unpublished candidate)
 
 - Preserve exact whole-second v1 raw-share durations without rounding fractional settings.

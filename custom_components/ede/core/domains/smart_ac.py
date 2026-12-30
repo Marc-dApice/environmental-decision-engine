@@ -15,6 +15,7 @@ from ..identifiers import validate_domain
 from ..rules import Outcome, ShadowDecision, arbitrate, eligible_value
 from .smart_ac_demand import DemandMemory, DemandSettings, DemandSnapshot, plan_demand
 from .smart_ac_zones import (
+    EligibilityMode,
     ExtremeMode,
     Period,
     ZoneConfig,
@@ -54,6 +55,7 @@ _PATH = "$.domains.smart_ac.settings"
 class ZoneBinding:
     config: ZoneConfig
     readings: tuple[tuple[str, str], ...]
+    additional_overrides: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +70,7 @@ class SmartACConfig:
         return frozenset(
             [value for _, value in self.readings]
             + [value for zone in self.zones for _, value in zone.readings]
+            + [value for zone in self.zones for value in zone.additional_overrides]
         )
 
 
@@ -186,10 +189,14 @@ def parse_smart_ac(raw: object, contracts: tuple[LogicalInputContract, ...]) -> 
             "open_door_groups",
             "unused_rank_penalty",
             "door_rank_penalty",
+            "eligibility_mode",
         },
         set(),
     )
     strategy = z.get("extreme_mode", "none")
+    eligibility_mode = z.get("eligibility_mode", "measured_occupancy")
+    if eligibility_mode not in ("measured_occupancy", "owner_schedule"):
+        _fail("unknown zone eligibility mode")
     if strategy not in ("none", "bias", "narrow"):
         _fail("unknown extreme mode")
     groups = z.get("open_door_groups", [])
@@ -209,6 +216,7 @@ def parse_smart_ac(raw: object, contracts: tuple[LogicalInputContract, ...]) -> 
         open_door_groups=tuple(_slug(x) for x in groups),
         unused_rank_penalty=_int(z, "unused_rank_penalty", 100),
         door_rank_penalty=_int(z, "door_rank_penalty", 100),
+        eligibility_mode=cast(EligibilityMode, eligibility_mode),
     )
     rows = root["zones"]
     if not isinstance(rows, list) or not 1 <= len(rows) <= 16:
@@ -218,7 +226,17 @@ def parse_smart_ac(raw: object, contracts: tuple[LogicalInputContract, ...]) -> 
     for item in rows:
         row = _mapping(
             item,
-            {"id", "group", "day_rank", "night_rank", "min_offset", "max_offset", "inputs"},
+            {
+                "id",
+                "group",
+                "day_rank",
+                "night_rank",
+                "min_offset",
+                "max_offset",
+                "inputs",
+                "eligible_periods",
+                "additional_overrides",
+            },
             {"id", "group", "day_rank", "night_rank", "inputs"},
         )
         zone_id, group = _slug(row["id"]), _slug(row["group"])
@@ -228,10 +246,40 @@ def parse_smart_ac(raw: object, contracts: tuple[LogicalInputContract, ...]) -> 
         low, high = _float(row, "min_offset", -2), _float(row, "max_offset", 2)
         if not -5 <= low <= 0 <= high <= 5:
             _fail("zone offset limits must contain zero and be within +/-5 C")
+        periods = row.get("eligible_periods")
+        if eligibility_mode == "owner_schedule":
+            if (
+                not isinstance(periods, list)
+                or any(p not in ("day", "night") for p in periods)
+                or len(set(periods)) != len(periods)
+            ):
+                _fail("owner schedule requires explicit unique eligible periods for every zone")
+        elif "eligible_periods" in row:
+            _fail("eligible periods require explicit owner schedule mode")
+        zone_readings = bind(row["inputs"], _ZONE_TYPES)
+        extras = row.get("additional_overrides", [])
+        if not isinstance(extras, list) or len(extras) > 8:
+            _fail("invalid additional room overrides")
+        primary_override = dict(zone_readings)["override"]
+        if any(
+            not isinstance(ref, str)
+            or ref not in by_id
+            or by_id[ref].data_type is not DataType.BOOLEAN
+            or by_id[ref].unit is not None
+            or ref == primary_override
+            for ref in extras
+        ) or len(set(extras)) != len(extras):
+            _fail("additional overrides require distinct known boolean readings")
         config = ZoneConfig(
-            zone_id, group, _int(row, "day_rank", 0), _int(row, "night_rank", 0), low, high
+            zone_id,
+            group,
+            _int(row, "day_rank", 0),
+            _int(row, "night_rank", 0),
+            low,
+            high,
+            cast(tuple[Period, ...], tuple(periods)) if periods is not None else None,
         )
-        zones.append(ZoneBinding(config, bind(row["inputs"], _ZONE_TYPES)))
+        zones.append(ZoneBinding(config, zone_readings, tuple(extras)))
     return SmartACConfig(readings, tuple(zones), demand, zone_policy)
 
 
@@ -302,6 +350,15 @@ def evaluate_smart_ac(
     for binding in config.zones:
         z = binding.config
         obs = {key: values[ref] for key, ref in binding.readings}
+        override_values = [
+            boolean(obs["override"]),
+            *(boolean(values[ref]) for ref in binding.additional_overrides),
+        ]
+        effective_override = (
+            True
+            if any(v is True for v in override_values)
+            else (None if any(v is None for v in override_values) else False)
+        )
         raw_offset = num(obs["offset"])
         if transition:
             memory.reset_offsets[z.zone_id] = raw_offset
@@ -330,6 +387,13 @@ def evaluate_smart_ac(
                     "requested_offset": raw_offset,
                     "call": None,
                     "action_sent": False,
+                    "occupancy": boolean(obs["occupied"]),
+                    "eligible_by_owner_policy": None,
+                    "eligibility_source": config.zone_policy.eligibility_mode,
+                    "override_sources": {
+                        dict(binding.readings)["override"]: override_values[0],
+                        **dict(zip(binding.additional_overrides, override_values[1:], strict=True)),
+                    },
                 }
             )
             continue
@@ -338,7 +402,7 @@ def evaluate_smart_ac(
             ZoneObservation(
                 num(obs["temperature"]),
                 boolean(obs["occupied"]),
-                boolean(obs["override"]),
+                effective_override,
                 cast(float, effective_request),
                 memory.calls.get(z.zone_id, False),
             ),
@@ -389,6 +453,10 @@ def evaluate_smart_ac(
             reset_requested=reset,
             arbitration=arbitration.to_dict(),
             action_sent=False,
+            override_sources={
+                dict(binding.readings)["override"]: override_values[0],
+                **dict(zip(binding.additional_overrides, override_values[1:], strict=True)),
+            },
         )
         result_zones.append(row)
     if period is not None:
