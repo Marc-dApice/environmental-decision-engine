@@ -600,6 +600,12 @@ const STYLE = `
   textarea { box-sizing: border-box; width: 100%; resize: vertical; }
   label[hidden] { display: none; }
   label { display: grid; margin-block: .5rem; gap: .35rem; }
+  main[data-tab="EDE Connections"] { overflow-wrap: anywhere; }
+  main[data-tab="EDE Connections"] label { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+  main[data-tab="EDE Connections"] input, main[data-tab="EDE Connections"] select,
+  main[data-tab="EDE Connections"] textarea, main[data-tab="EDE Connections"] button {
+    min-width: 0; max-width: 100%; box-sizing: border-box; white-space: normal;
+  }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(17rem, 100%), 1fr)); gap: .75rem; }
   article, details { padding: .85rem; margin: .5rem 0; background: var(--card-background-color);
     border: 1px solid var(--divider-color); border-radius: .7rem; }
@@ -1204,6 +1210,7 @@ class EDEMonitoringPanel extends HTMLElement {
       this.#nav.append(section);
     }
     this.#liveMappings.clear();
+    this.#main.setAttribute("data-tab", this.#tab);
     this.#main.replaceChildren(element("h2", this.#tab));
     if (this.#status.error) this.#main.append(element("p", this.#status.error));
     if (!["Input mappings", "Settings"].includes(this.#tab)) {
