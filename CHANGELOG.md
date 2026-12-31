@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-alpha.24 (unpublished observation resilience candidate)
+
+- Bound observation scheduling to 16 reports per lock acquisition. Current status and peer access do not wait for an indefinitely replenished queue; pending snapshots are visibly marked, mapped exports and consumers stay fail-closed.
+- Preserve real native receipt timestamps; delayed/future receipts cannot be promoted by advancing a processing clock. Defer policy sampling while captured report backlog is drained.
+- Add a backward-compatible partial time index over exactly the prunable history population, preserving retention, capacity/tied-cutoff and transaction semantics. Existing schema version and data remain unchanged.
+
 ## 0.1.0-alpha.23 (unpublished resilience candidate)
 
 - Decouple current monitoring and EDE Connections recovery from expensive historical summaries.

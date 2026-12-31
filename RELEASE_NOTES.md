@@ -1,4 +1,6 @@
-# EDE v0.1.0-alpha.23 - unpublished resilience candidate
+# EDE v0.1.0-alpha.24 - unpublished observation resilience candidate
+
+Alpha24 adds bounded observation scheduling, original native receipt preservation, and a backward-compatible prunable-history index. It retains Alpha23 detached history and generic-only application boundary. No device control or app-specific scope.
 
 This corrective candidate addresses responsiveness with a large local history. Current monitoring and EDE Connections no longer wait on historical summaries; history is computed on a separate, bounded SQLite snapshot, with explicit unavailable/busy results when its budget is exceeded. Existing exact admin approvals, pinned TLS identities, raw/mapped/display grants, observer provenance and consumer fail-closed checks remain unchanged. No schema migration, additional port, remote administration, application-specific policy or physical controls are introduced. Existing separated companion applications retain their configured EDE entry and revision. Preserve the previous exact package and backup before any separately approved installation; cold Core restart still requires explicit LAN connection restoration. Production recovery requires verification on the actual host, not inference from synthetic tests.
 

@@ -115,6 +115,12 @@ class SQLiteHistory:
                 self._db.execute("CREATE TABLE history_floor(value INTEGER)")
                 self._db.execute("CREATE INDEX history_time ON history(end)")
                 self._db.execute(f"PRAGMA user_version = {_VERSION}")
+            # Existing v2 stores remain readable by previous releases; this additive
+            # partial index covers the exact prunable population without table lookups.
+            self._db.execute(
+                "CREATE INDEX IF NOT EXISTS history_retained_time ON history(end) "
+                f"WHERE kind NOT IN ({_PERSISTENT_KINDS})"
+            )
             self._db.execute("SELECT kind, scope, key, start, end, data FROM history LIMIT 0")
             self._db.execute("SELECT value FROM history_floor LIMIT 0")
 

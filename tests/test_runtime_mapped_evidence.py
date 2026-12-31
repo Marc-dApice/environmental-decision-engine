@@ -95,6 +95,26 @@ def test_native_batch_uses_accepted_report_and_event_registry_identity(
         runtime._native_snapshot = runtime._take_snapshot(tuple(runtime._reports), t(6), False)[3]
         runtime._reports.clear()
         assert runtime.mapped_candidates({LOGICAL: direct}, identity=A, now=t(6))
-        runtime._native_snapshot = runtime._take_snapshot((), t(7), True)[3]
-        assert not runtime.mapped_candidates({LOGICAL: direct}, identity=A, now=t(7))
+        # A genuinely received, but delayed event is not made fresh by the
+        # current worker clock even when its provider reports a usable value.
+        runtime._take_snapshot((), t(8), False)
+        delayed = State(
+            entity_id,
+            "23",
+            {"unit_of_measurement": "C", "observed_at": t(7).isoformat()},
+            last_updated=t(7),
+            last_reported=t(7),
+        )
+        runtime._receive(entity_id, delayed, t(7))
+        runtime._native_snapshot = runtime._take_snapshot(tuple(runtime._reports), t(9), False)[3]
+        runtime._reports.clear()
+        assert runtime._report_times[MAPPING] == t(7)
+        assert monitor.last_successful_observation(MAPPING) == t(5)
+        assert monitor.result(LOGICAL).value is None
+        assert not runtime.mapped_candidates({LOGICAL: direct}, identity=A, now=t(9))
+        # A state whose receipt is absent cannot enter the queue as fresh.
+        runtime._receive(entity_id, delayed, None)
+        assert not runtime._reports
+        runtime._native_snapshot = runtime._take_snapshot((), t(10), True)[3]
+        assert not runtime.mapped_candidates({LOGICAL: direct}, identity=A, now=t(10))
     runtime._executor.shutdown(wait=True)

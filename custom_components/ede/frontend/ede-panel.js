@@ -1201,6 +1201,9 @@ class EDEMonitoringPanel extends HTMLElement {
     this.#main.setAttribute("data-tab", this.#tab);
     this.#main.replaceChildren(element("h2", this.#tab));
     if (this.#status.error) this.#main.append(element("p", this.#status.error));
+    if (this.#tab !== "EDE Connections" && this.#status.observation_pending === true) {
+      this.#main.append(element("p", "Observation backlog: showing the last completed snapshot, not a current decision. Refresh after processing catches up."));
+    }
     if (!["Input mappings", "Settings"].includes(this.#tab)) {
       this.#main.append(button("Refresh", () => this.#refresh()));
     }

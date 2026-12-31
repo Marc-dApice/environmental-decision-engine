@@ -109,6 +109,7 @@ async def phase(config: Path, kind: str, port: int) -> None:
                 "0.1.0-alpha.21",
                 "0.1.0-alpha.22",
                 "0.1.0-alpha.23",
+                "0.1.0-alpha.24",
             }
             evidence = json.loads((config / "evidence.json").read_text())
             entry = hass.config_entries.async_get_entry(evidence["entry"])

@@ -332,7 +332,11 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
                 return response["result"]
 
             payload = document()
-            generic_boundary = module.EDE_VERSION in {"0.1.0-alpha.22", "0.1.0-alpha.23"}
+            generic_boundary = module.EDE_VERSION in {
+                "0.1.0-alpha.22",
+                "0.1.0-alpha.23",
+                "0.1.0-alpha.24",
+            }
             if generic_boundary:
                 payload["domains"] = [
                     {
@@ -412,7 +416,7 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
                 assert row.value == 20 and row.eligible_at(exact.captured_at) == 20
                 assert row.source_entity == PRIMARY and row.valid_until is not None
                 assert row.eligible_at(row.valid_until) is None
-                if module.EDE_VERSION == "0.1.0-alpha.23":
+                if module.EDE_VERSION in {"0.1.0-alpha.23", "0.1.0-alpha.24"}:
                     from threading import Event
                     from unittest.mock import patch
 
@@ -454,6 +458,77 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
                     print(
                         "Verified native peer/current/consumer independence while history is held",
                         flush=True,
+                    )
+                if module.EDE_VERSION == "0.1.0-alpha.24":
+                    import time
+
+                    runtime = entry.runtime_data
+                    take = runtime._take_snapshot
+                    entered, release = Event(), Event()
+                    processed: list[str] = []
+
+                    def slower_batch(reports: Any, *args: Any) -> Any:
+                        if not entered.is_set():
+                            entered.set()
+                            if not release.wait(4):
+                                raise AssertionError("Observation fairness fixture timed out")
+                        processed.extend(
+                            item[1].state
+                            for item in reports
+                            if item[0] == "source.primary" and item[1] is not None
+                        )
+                        return take(reports, *args)
+
+                    values = [str(20 + index / 100) for index in range(1, 41)]
+                    with patch.object(runtime, "_take_snapshot", slower_batch):
+                        source(PRIMARY, values[0])
+                        try:
+                            assert await asyncio.to_thread(entered.wait, 2)
+                            for value in values[1:]:
+                                source(PRIMARY, value)
+                            await asyncio.sleep(0)
+                            pending = asyncio.create_task(call("status", include_history=False))
+                            await asyncio.sleep(0.03)
+                            begin = time.monotonic()
+                            release.set()
+                            partial_status = await asyncio.wait_for(pending, 3)
+                            assert partial_status["observation_pending"] is True
+                            assert partial_status["revision"] == preview["revision"]
+                            print(
+                                "Verified native status while actual HA reports queue:",
+                                round(time.monotonic() - begin, 3),
+                                "seconds",
+                                flush=True,
+                            )
+                            await wait_for(
+                                lambda: not runtime._reports
+                                and runtime._task is not None
+                                and runtime._task.done(),
+                                "native observation queue drain",
+                            )
+                        finally:
+                            release.set()
+                        assert processed == values
+                    controller = await async_read_snapshot(
+                        hass,
+                        entry_id=entry.entry_id,
+                        expected_revision=preview["revision"],
+                        logical_inputs=("custom.canopy",),
+                    )
+                    row = controller.reading("custom.canopy")
+                    assert row.value == float(values[-1])
+                    assert row.received_at == hass.states.get(PRIMARY).last_reported
+                    assert row.valid_until is not None
+                    assert row.eligible_at(row.valid_until) is None
+                    print(
+                        "Verified 40 native HA reports processed with exact receipt preserved",
+                        flush=True,
+                    )
+                    source(PRIMARY, "20")
+                    await wait_for(
+                        lambda: (state := hass.states.get(OUTPUT)) is not None
+                        and float(state.state) == 20,
+                        "restore fixture source",
                     )
                 for rev, inputs in (
                     ("wrong", ("custom.canopy",)),
@@ -693,6 +768,7 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
                     "0.1.0-alpha.21",
                     "0.1.0-alpha.22",
                     "0.1.0-alpha.23",
+                    "0.1.0-alpha.24",
                 ):
                     updated = saved["rules"][1]
                     assert updated["clauses"][0]["when"][0]["value"] == 999
@@ -1550,6 +1626,7 @@ async def main(archive: Path, browser: bool) -> None:
                     "0.1.0-alpha.21",
                     "0.1.0-alpha.22",
                     "0.1.0-alpha.23",
+                    "0.1.0-alpha.24",
                 ):
                     assert saved_rule.clauses[0].when[0].value == 999
                     assert saved_rule.priority == 10

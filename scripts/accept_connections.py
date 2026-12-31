@@ -184,7 +184,11 @@ async def main(archive: Path) -> None:
                         row = offers[0]
                         from custom_components.ede import EDE_VERSION
 
-                        generic_display = EDE_VERSION in {"0.1.0-alpha.22", "0.1.0-alpha.23"}
+                        generic_display = EDE_VERSION in {
+                            "0.1.0-alpha.22",
+                            "0.1.0-alpha.23",
+                            "0.1.0-alpha.24",
+                        }
                         if generic_display:
                             scope = {
                                 "version": 1,

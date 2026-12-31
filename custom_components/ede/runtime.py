@@ -85,7 +85,7 @@ CONF_SIGNATURES = "publication_signatures"
 EMPTY_DOCUMENT = {"schema_version": 1, "revision": "initial"}
 _LOGGER = logging.getLogger(__name__)
 _MAX_REPORTS = 2048
-_BATCH = 128
+_BATCH = 16
 _SEVERITY = {severity.value: rank for rank, severity in enumerate(Severity)}
 
 
@@ -372,7 +372,9 @@ class Runtime:
 
     @callback
     def _receive(self, entity: str, state: State | None, reported: datetime | None) -> None:
-        if self._closed or (state is not None and state.attributes.get(ATTR_RESTORED)):
+        if self._closed or (
+            state is not None and (reported is None or state.attributes.get(ATTR_RESTORED))
+        ):
             return
         if reported is not None:
             previous = self._watermarks.get(entity)
@@ -432,8 +434,16 @@ class Runtime:
             self._recent.clear()
             self._native_reports.clear()
         for key, state, reported, direct in reports:
-            self._clock = max(self._clock, min(reported, at))
-            report, evidence = state_report(self._mappings[key], state, self._clock)
+            # Preserve actual HA receipt time. A delayed or future receipt cannot
+            # be converted into fresh physical evidence by the processing clock.
+            if reported < self._clock or reported > at:
+                monitor.sources.invalidate(key, self._clock)
+                self._recent.pop(key, None)
+                self._native_reports.pop(key, None)
+                self._report_times[key] = reported
+                continue
+            self._clock = reported
+            report, evidence = state_report(self._mappings[key], state, reported)
             if monitor.report(key, report, evidence=evidence, report_id=reported.isoformat()):
                 self._recent[key] = (report, evidence)
                 if direct is not None and state is not None and reported == state.last_reported:
@@ -525,38 +535,46 @@ class Runtime:
             self._cancel_timer()
             expiry = None
             try:
-                while True:
-                    reports = tuple(
-                        self._reports.popleft() for _ in range(min(len(self._reports), _BATCH))
-                    )
-                    at = datetime.now(UTC)
-                    gap, self._gap = self._gap, False
-                    if gap:
-                        self._native_snapshot = ()
-                    self.states, expiry, events, self._native_snapshot = await self._job(
-                        partial(self._take_snapshot, reports, at, gap, self._policy_samples(at))
-                    )
-                    self.error = None
+                # Process one bounded batch per lock acquisition. Queued status
+                # and consumer requests must not starve behind continuous reports.
+                reports = tuple(
+                    self._reports.popleft() for _ in range(min(len(self._reports), _BATCH))
+                )
+                at = datetime.now(UTC)
+                # If this batch is not the end of the captured queue, advance
+                # only through its actual receipt times, not past the remaining
+                # reports. Owner policy is sampled when catching up, not backdated.
+                policies: tuple[tuple[str, SourceReport], ...] = ()
+                if self._reports and reports:
+                    at = max(self._clock, min(at, max(item[2] for item in reports)))
+                else:
+                    policies = self._policy_samples(at)
+                gap, self._gap = self._gap, False
+                if gap:
+                    self._native_snapshot = ()
+                self.states, expiry, events, self._native_snapshot = await self._job(
+                    partial(self._take_snapshot, reports, at, gap, policies)
+                )
+                self.error = None
+                if self._reports or self._gap:
+                    self.connections.clear_mapped_local()
+                else:
                     self.connections.refresh_mapped_local()
-                    for scope, event in events:
-                        self.hass.bus.async_fire(INCIDENT_EVENT, event.payload)
-                        minimum = self.entry.options.get(CONF_MINIMUM_SEVERITY, Severity.WARNING)
-                        local = bool(self.entry.options.get(CONF_LOCAL_NOTIFICATIONS)) and (
-                            _SEVERITY[str(event.payload["severity"])] >= _SEVERITY[minimum]
+                for scope, event in events:
+                    self.hass.bus.async_fire(INCIDENT_EVENT, event.payload)
+                    minimum = self.entry.options.get(CONF_MINIMUM_SEVERITY, Severity.WARNING)
+                    local = bool(self.entry.options.get(CONF_LOCAL_NOTIFICATIONS)) and (
+                        _SEVERITY[str(event.payload["severity"])] >= _SEVERITY[minimum]
+                    )
+                    if local:
+                        async_create(
+                            self.hass,
+                            str(event.payload["message"]),
+                            title="EDE incident",
+                            notification_id=f"ede_{event.payload['incident_id']}",
                         )
-                        if local:
-                            async_create(
-                                self.hass,
-                                str(event.payload["message"]),
-                                title="EDE incident",
-                                notification_id=f"ede_{event.payload['incident_id']}",
-                            )
-                        await self._job(
-                            partial(self._confirm_delivery, scope, event.event_id, local)
-                        )
-                    self._notify_entities()
-                    if not self._reports or self._closed:
-                        break
+                    await self._job(partial(self._confirm_delivery, scope, event.event_id, local))
+                self._notify_entities()
             except (HistoryError, OSError) as err:
                 if self.error is None:
                     _LOGGER.error("EDE history is unavailable: %s", err)
@@ -567,7 +585,7 @@ class Runtime:
                 self.connections.clear_mapped_local()
                 self._notify_entities()
             if not self._closed and (self._mappings or self._reports):
-                delay = self._poll_interval.total_seconds()
+                delay = 0.001 if self._reports else self._poll_interval.total_seconds()
                 if expiry is not None:
                     delay = min(delay, max(0.001, (expiry - datetime.now(UTC)).total_seconds()))
                 self._timer = async_call_later(self.hass, delay, self._wake)
@@ -586,7 +604,7 @@ class Runtime:
         self, enrolments: Mapping[str, DirectSource], *, identity: UUID, now: datetime
     ) -> tuple[LocalMappedOffer, ...]:
         """Project only a reviewed direct source and its exact accepted worker snapshot."""
-        if self._closed or self.error or self._gap:
+        if self._closed or self.error or self._gap or self._reports:
             return ()
         result = []
         for snapshot in self._native_snapshot:
@@ -736,6 +754,8 @@ class Runtime:
             if self._closed or self.error:
                 return {"error": self.error or "Monitoring is stopping"}
             result, history_scopes = await self._job(self._status_snapshot)
+            # All values represent the completed snapshot through its original timestamp.
+            result["observation_pending"] = bool(self._reports or self._gap)
         registry = self._registry
         result["entities"] = [
             {
