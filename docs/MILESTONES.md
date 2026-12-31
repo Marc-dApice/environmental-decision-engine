@@ -8,4 +8,4 @@
 | Native admin Connections page, per-peer sharing, incoming registration | Implemented; isolated HA entry acceptance |
 | Distinct-host LAN trial and production-to-sandbox data exchange | Pending owner-controlled deployment and explicit pairing |
 | Mapped entity sharing, site-to-site transport, remote EDE management | Future phases; separate authority |
-| Legacy registered-source outward export identity | Offline candidate; actual isolated admin/TLS raw acceptance, display alias mock, UI/source-provider/restart gates pending |
+| Legacy registered-source outward export identity | Offline Alpha25 candidate; native admin/TLS raw + actual provider display, browser and durable upgrade/restart/rollback passed; live/CI pending |

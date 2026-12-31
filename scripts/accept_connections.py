@@ -54,12 +54,23 @@ async def browser_alias(
                     await page.get_by_role(
                         "heading", name="Legacy registered input export aliases"
                     ).wait_for(timeout=15000)
-                    await page.get_by_label("Local source", exact=True).select_option(
-                        draft["source_id"]
+                    await (
+                        page.locator("label")
+                        .filter(has=page.get_by_text("Local source", exact=True))
+                        .locator("select")
+                        .select_option(draft["source_id"])
                     )
-                    await page.get_by_label("Export name", exact=True).fill(draft["input_id"])
-                    await page.get_by_label("Existing recipient", exact=True).select_option(
-                        draft["peer_id"]
+                    await (
+                        page.locator("label")
+                        .filter(has=page.get_by_text("Export name", exact=True))
+                        .locator("input")
+                        .fill(draft["input_id"])
+                    )
+                    await (
+                        page.locator("label")
+                        .filter(has=page.get_by_text("Existing recipient", exact=True))
+                        .locator("select")
+                        .select_option(draft["peer_id"])
                     )
                     await page.get_by_role(
                         "button", name="Preview legacy export alias", exact=True
@@ -72,7 +83,12 @@ async def browser_alias(
                     ).is_visible()
                     if width == 390:
                         # A changed draft must not commit a prior review.
-                        await page.get_by_label("Export name", exact=True).fill("ede_input.changed")
+                        await (
+                            page.locator("label")
+                            .filter(has=page.get_by_text("Export name", exact=True))
+                            .locator("input")
+                            .fill("ede_input.changed")
+                        )
                         await page.get_by_role(
                             "button", name="Save reviewed alias", exact=True
                         ).click()
