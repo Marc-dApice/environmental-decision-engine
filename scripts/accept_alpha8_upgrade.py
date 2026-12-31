@@ -29,6 +29,7 @@ async def phase(config: Path, kind: str, port: int) -> None:
                 "0.1.0-alpha.20",
                 "0.1.0-alpha.22",
                 "0.1.0-alpha.23",
+                "0.1.0-alpha.24",
             }
             flow = await hass.config_entries.flow.async_init("ede", context={"source": "user"})
             created = await hass.config_entries.flow.async_configure(
@@ -111,6 +112,7 @@ async def phase(config: Path, kind: str, port: int) -> None:
                 "0.1.0-alpha.22",
                 "0.1.0-alpha.23",
                 "0.1.0-alpha.24",
+                "0.1.0-alpha.25",
             }
             evidence = json.loads((config / "evidence.json").read_text())
             entry = hass.config_entries.async_get_entry(evidence["entry"])

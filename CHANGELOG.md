@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0-alpha.25 (unpublished legacy export alias candidate)
+
+- Add explicit outward export identities for immutable legacy local raw registrations. No duplicate registration, local identity rename or automatic sharing. Exact existing recipient approval and separate raw/display scopes remain mandatory; permanent disable tombstones reserve the identity.
+- Keep generic v1 raw and v2 display wire contracts, existing observation/history and separate companion boundaries unchanged. No device control, application-specific code or new networking capability.
+
 ## 0.1.0-alpha.24 (unpublished observation resilience candidate)
 
 - Bound observation scheduling to 16 reports per lock acquisition. Current status and peer access do not wait for an indefinitely replenished queue; pending snapshots are visibly marked, mapped exports and consumers stay fail-closed.

@@ -28,7 +28,7 @@ def test_manifest_and_hacs_baselines_are_consistent() -> None:
     )
     hacs = cast(dict[str, object], json.loads((ROOT / "hacs.json").read_text(encoding="utf-8")))
     assert manifest["domain"] == "ede"
-    assert manifest["version"] == EDE_VERSION == "0.1.0-alpha.24"
+    assert manifest["version"] == EDE_VERSION == "0.1.0-alpha.25"
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     assert project["project"]["version"] == EDE_VERSION.replace("-alpha.", "a")
     assert manifest["requirements"] == []

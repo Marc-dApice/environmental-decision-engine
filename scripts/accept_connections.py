@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import json
 import sys
 import tempfile
 from datetime import UTC, datetime
@@ -12,12 +13,89 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import aiohttp
-from accept_ha import bootstrap, loopback_only, wait_for
+from accept_ha import bootstrap, loopback_only, promote_http, wait_for
 from accept_upgrade import extract_distribution, free_port, onboarding
 from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
 
 
-async def main(archive: Path) -> None:
+async def browser_alias(
+    endpoint: str, token: str, user_id: str, entry_id: str, draft: dict[str, str]
+) -> None:
+    """Actual packaged native admin panel, mobile preview + desktop commit."""
+    from playwright.async_api import async_playwright
+
+    await promote_http(endpoint, token)
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch()
+        try:
+            for width in (390, 1200):
+                ctx = await browser.new_context(viewport={"width": width, "height": 844})
+                try:
+                    await ctx.route(
+                        "**/*",
+                        lambda route: route.continue_()
+                        if route.request.url.startswith(endpoint + "/")
+                        else route.abort(),
+                    )
+                    await ctx.add_init_script(f"""
+                      localStorage.setItem("hassTokens",JSON.stringify({{
+                        hassUrl:{json.dumps(endpoint)},access_token:{json.dumps(token)},
+                        refresh_token:"unused",clientId:{json.dumps(endpoint + "/")},
+                        expires:Date.now()+3600000,token_type:"Bearer",expires_in:3600
+                      }}));
+                      localStorage.setItem("selectedUser",{json.dumps(user_id)});
+                    """)
+                    page = await ctx.new_page()
+                    await page.goto(f"{endpoint}/ede-{entry_id.lower()}")
+                    await page.get_by_role(
+                        "heading", name="Environmental Decision Engine"
+                    ).wait_for(timeout=15000)
+                    await page.get_by_role("button", name="EDE Connections", exact=True).click()
+                    await page.get_by_role(
+                        "heading", name="Legacy registered input export aliases"
+                    ).wait_for(timeout=15000)
+                    await page.get_by_label("Local source", exact=True).select_option(
+                        draft["source_id"]
+                    )
+                    await page.get_by_label("Export name", exact=True).fill(draft["input_id"])
+                    await page.get_by_label("Existing recipient", exact=True).select_option(
+                        draft["peer_id"]
+                    )
+                    await page.get_by_role(
+                        "button", name="Preview legacy export alias", exact=True
+                    ).click()
+                    await page.get_by_role(
+                        "button", name="Save reviewed alias", exact=True
+                    ).wait_for(timeout=15000)
+                    assert await page.get_by_text(
+                        "This creates an outward identity only.", exact=False
+                    ).is_visible()
+                    if width == 390:
+                        # A changed draft must not commit a prior review.
+                        await page.get_by_label("Export name", exact=True).fill("ede_input.changed")
+                        await page.get_by_role(
+                            "button", name="Save reviewed alias", exact=True
+                        ).click()
+                        await page.get_by_text(
+                            "Draft changed; preview again.", exact=True
+                        ).wait_for(timeout=5000)
+                    else:
+                        await page.get_by_role(
+                            "button", name="Save reviewed alias", exact=True
+                        ).click()
+                        await page.get_by_text(
+                            f"{draft['input_id']} to {draft['peer_id']}: "
+                            "available for explicit sharing",
+                            exact=True,
+                        ).wait_for(timeout=15000)
+                    print(f"VERIFIED native alias admin UI {width}px", flush=True)
+                finally:
+                    await ctx.close()
+        finally:
+            await browser.close()
+
+
+async def main(archive: Path, *, browser: bool = False) -> None:
     with tempfile.TemporaryDirectory(prefix="ede-native-peers-") as temp:
         config = Path(temp)
         onboarding(config)
@@ -208,6 +286,7 @@ async def main(archive: Path) -> None:
                             "0.1.0-alpha.22",
                             "0.1.0-alpha.23",
                             "0.1.0-alpha.24",
+                            "0.1.0-alpha.25",
                         }
                         if generic_display:
                             scope = {
@@ -417,9 +496,17 @@ async def main(archive: Path) -> None:
                             pass
                         else:
                             raise AssertionError("Unreviewed alias committed")
-                        await conn(
-                            sender, "alias_commit", **draft, confirmation=preview["confirmation"]
-                        )
+                        if browser:
+                            await browser_alias(
+                                endpoint, await token(owner), owner.id, sender.entry_id, draft
+                            )
+                        else:
+                            await conn(
+                                sender,
+                                "alias_commit",
+                                **draft,
+                                confirmation=preview["confirmation"],
+                            )
                         current = await conn(sender)
                         assert current["peers"][0]["shared_input_ids"] == old_peer
                         assert (await call(sender, "export"))["document"] == old_sender
@@ -500,6 +587,7 @@ async def main(archive: Path) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("package", type=Path)
+    parser.add_argument("--browser", action="store_true")
     args = parser.parse_args()
     sys.addaudithook(loopback_only)
-    asyncio.run(main(args.package.resolve()))
+    asyncio.run(main(args.package.resolve(), browser=args.browser))

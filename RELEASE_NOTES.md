@@ -1,3 +1,7 @@
+# EDE v0.1.0-alpha.25 - unpublished legacy export alias candidate
+
+Optional owner-reviewed export alias for an existing immutable legacy registration. It creates only an outward wire identity for one existing recipient, preserving the original local source, registry, references and history. The source must be unique, native, enabled and match the reviewed revision. Sharing and recipient acceptance remain independent. Disable is permanent; no identity reuse or hidden duplicate. The optional generic display scope continues to require exact raw offer and provider approval; display evidence is never a decision input. No new network routes, control, application-specific code or dependency. Retain prior package and options before an approved upgrade; cold restart requires explicit existing LAN restoration. If reverting to Alpha24, the older package ignores the new alias option and cannot export legacy aliases, while existing canonical grants and local mappings remain unchanged. Do not delete alias tombstones when rolling back; preserve options for re-upgrade.
+
 # EDE v0.1.0-alpha.24 - unpublished observation resilience candidate
 
 Alpha24 adds bounded observation scheduling, original native receipt preservation, and a backward-compatible prunable-history index. It retains Alpha23 detached history and generic-only application boundary. No device control or app-specific scope.

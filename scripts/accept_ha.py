@@ -336,6 +336,7 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
                 "0.1.0-alpha.22",
                 "0.1.0-alpha.23",
                 "0.1.0-alpha.24",
+                "0.1.0-alpha.25",
             }
             if generic_boundary:
                 payload["domains"] = [
@@ -416,7 +417,7 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
                 assert row.value == 20 and row.eligible_at(exact.captured_at) == 20
                 assert row.source_entity == PRIMARY and row.valid_until is not None
                 assert row.eligible_at(row.valid_until) is None
-                if module.EDE_VERSION in {"0.1.0-alpha.23", "0.1.0-alpha.24"}:
+                if module.EDE_VERSION in {"0.1.0-alpha.23", "0.1.0-alpha.24", "0.1.0-alpha.25"}:
                     from threading import Event
                     from unittest.mock import patch
 
@@ -459,7 +460,7 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
                         "Verified native peer/current/consumer independence while history is held",
                         flush=True,
                     )
-                if module.EDE_VERSION == "0.1.0-alpha.24":
+                if module.EDE_VERSION in {"0.1.0-alpha.24", "0.1.0-alpha.25"}:
                     import time
 
                     runtime = entry.runtime_data
@@ -778,6 +779,7 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
                     "0.1.0-alpha.22",
                     "0.1.0-alpha.23",
                     "0.1.0-alpha.24",
+                    "0.1.0-alpha.25",
                 ):
                     updated = saved["rules"][1]
                     assert updated["clauses"][0]["when"][0]["value"] == 999
@@ -1636,6 +1638,7 @@ async def main(archive: Path, browser: bool) -> None:
                     "0.1.0-alpha.22",
                     "0.1.0-alpha.23",
                     "0.1.0-alpha.24",
+                    "0.1.0-alpha.25",
                 ):
                     assert saved_rule.clauses[0].when[0].value == 999
                     assert saved_rule.priority == 10
