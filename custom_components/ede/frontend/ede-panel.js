@@ -1508,10 +1508,43 @@ class EDEMonitoringPanel extends HTMLElement {
     this.#main.append(element("h3", "Display-only peer evidence"),
       element("p", "Optional separate provider scope; uses only already-approved raw peer input IDs. Never a rule input or physical confirmation."),
       field("Display evidence scope JSON", displayDraft), displayPreview, displayReview);
+    const aliases = info.legacy_export_aliases ?? [];
+    const isAlias = id => aliases.some(row => row.input_id === id);
+    const eligibleForPeer = (id, peer) => !isAlias(id) || aliases.some(row => row.input_id === id && !row.disabled && row.peer_id === peer);
+    if (info.port && Array.isArray(info.legacy_export_sources)) {
+      const legacy = element("select"), recipient = element("select"), outward = input("ede_input.export_name");
+      for (const row of info.legacy_export_sources) {
+        const option = element("option", `${row.name} (${row.entity_id}; ${row.data_type})`); option.value = row.source_id; legacy.append(option);
+      }
+      for (const peer of info.peers.filter(row => row.sharing)) {
+        const option = element("option", `${peer.display_name} (${peer.peer_id})`); option.value = peer.peer_id; recipient.append(option);
+      }
+      const aliasReview = element("div");
+      const currentAlias = () => ({source_id:legacy.value,input_id:outward.value.trim(),peer_id:recipient.value});
+      const aliasPreview = button("Preview legacy export alias", () => this.#run(async () => {
+        const data = currentAlias();
+        const review = await this.#request("connections", {connection_action:"alias_preview",connection_data:data});
+        if (entry !== this.#entry || this.#tab !== "EDE Connections") return;
+        aliasReview.replaceChildren(element("p", "This creates an outward identity only. Existing local history and peer grants are unchanged. Review the raw specification; sharing and receiver approval are separate."), element("pre", JSON.stringify(review, null, 2)), button("Save reviewed alias", () => {
+          if (JSON.stringify(currentAlias()) !== JSON.stringify(data)) {aliasReview.replaceChildren(element("p", "Draft changed; preview again."));return;}
+          return change("alias_commit", {...data,confirmation:review.confirmation});
+        }));
+      }));
+      this.#main.append(element("h3", "Legacy registered input export aliases"), element("p", "For a native legacy registration only. One stable local source and one reviewed existing peer; no new local input or history change."), field("Local source",legacy),field("Export name",outward),field("Existing recipient",recipient),aliasPreview,aliasReview);
+      for (const row of aliases) {
+        const host=element("div"); host.append(element("p", `${row.input_id} to ${row.peer_id}: ${row.disabled ? "permanently disabled" : "available for explicit sharing"}`));
+        if (!row.disabled) host.append(button("Preview disable alias", () => this.#run(async () => {
+          const data={input_id:row.input_id}; const review=await this.#request("connections", {connection_action:"alias_disable_preview",connection_data:data});
+          if (entry !== this.#entry || this.#tab !== "EDE Connections") return;
+          host.append(element("p", "Disable this alias permanently; its identity cannot be reused."),button("Confirm disable alias", () => change("alias_disable_commit", {...data,confirmation:review.confirmation})));
+        })));
+        this.#main.append(host);
+      }
+    }
     this.#main.append(element("h3", "Pair another EDE"));
     if (info.port) {
       const id = input("Receiver EDE identity"), name = input("Friendly name"), address = input("Receiver LAN IP");
-      const shared = choose(info.local_inputs);
+      const shared = choose(info.local_inputs.filter(spec => !isAlias(spec.input_id)));
       this.#main.append(field("Receiver identity", id), field("Receiver name", name), field("Receiver IPv4", address),
         field("Inputs to share (select one or more)", shared), button("Create / rotate sender pairing", () => change("pair_export", {peer_id:id.value, name:name.value, peer_address:address.value, share_ids:selection(shared)}, true)));
     }
@@ -1531,7 +1564,7 @@ class EDEMonitoringPanel extends HTMLElement {
       details.append(element("summary", `${peer.display_name} (${peer.peer_id})`),
         element("p", `Sharing: ${peer.sharing ? "enabled" : "off"}; receiving: ${peer.receiving ? "enabled" : "off"}; last successful sync: ${peer.last_successful_sync ?? "none"}`));
       if (peer.sharing && info.port) {
-        const shared = choose(info.local_inputs, peer.shared_input_ids);
+        const shared = choose(info.local_inputs.filter(spec => eligibleForPeer(spec.input_id, peer.peer_id)), peer.shared_input_ids);
         details.append(field("Shared inputs", shared), button("Save share list", () => change("share", {peer_id:peer.peer_id, share_ids:selection(shared)})));
       }
       details.append(button("Revoke both directions", () => change("revoke", {peer_id:peer.peer_id})));

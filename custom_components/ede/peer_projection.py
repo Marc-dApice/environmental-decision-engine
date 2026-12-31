@@ -17,6 +17,7 @@ from .core.contracts import DataType, ExpectedUpdateBehavior, ScalarValue
 from .core.errors import ContractError
 from .core.observation import ObservationProvenance, ObservationStatus, QualityClassification
 from .core.registered_inputs import register_legacy_inputs
+from .legacy_export_alias import ExportAlias, effective_aliases
 
 
 def _whole_seconds(value: object) -> int:
@@ -30,7 +31,10 @@ def _whole_seconds(value: object) -> int:
 
 
 def project_local(
-    hass: HomeAssistant, document: EDEConfiguration, identity: UUID
+    hass: HomeAssistant,
+    document: EDEConfiguration,
+    identity: UUID,
+    aliases: tuple[ExportAlias, ...] = (),
 ) -> tuple[LocalReading, ...]:
     """Use exact raw registered bindings, not selected/mapped EDE outputs."""
     raw = register_legacy_inputs(document.to_dict())
@@ -38,11 +42,18 @@ def project_local(
     result = []
     now = datetime.now(UTC)
     mappings = cast(list[dict[str, Any]], raw.get("source_mappings", []))
-    for row in cast(list[dict[str, Any]], raw.get("registered_inputs", [])):
+    rows = cast(list[dict[str, Any]], raw.get("registered_inputs", []))
+    projected = effective_aliases(rows, aliases)
+    reserved = {a.input_id for a in aliases}
+    for row in rows:
         name = row["identifier"]
+        if name in reserved:
+            continue
+        alias = projected.get(name)
+        outward = alias.input_id if alias else name
         if (
-            not name.startswith("ede_input.")
-            or name.startswith("ede_input.peer_")
+            not outward.startswith("ede_input.")
+            or outward.startswith("ede_input.peer_")
             or row["integration_domain"] in {"ede", "ede_peer", "calculated"}
         ):
             continue
@@ -69,6 +80,13 @@ def project_local(
         if declared[1] is not None and unit != declared[1]:
             continue
         entity = registry.async_get(row.get("registry_id") or row["entity_id"])
+        if alias and (
+            entity is None
+            or entity.disabled
+            or entity.entity_id != row["entity_id"]
+            or entity.platform != row["integration_domain"]
+        ):
+            continue
         if entity is None and row.get("registry_id") is not None:
             state = None
         elif entity is not None and entity.platform == "ede":
@@ -84,7 +102,7 @@ def project_local(
                 unit = state.attributes.get(ATTR_UNIT_OF_MEASUREMENT) or unit
             spec = InputSpec.from_wire(
                 {
-                    "input_id": name,
+                    "input_id": outward,
                     "display_name": row.get("display_name", name),
                     "data_type": kind,
                     "unit": unit,
@@ -105,6 +123,7 @@ def project_local(
                                 row.get("registry_id"),
                                 row.get("entity_attribute"),
                                 row.get("timestamp_attribute"),
+                                *([alias.wire()] if alias else []),
                             ],
                             separators=(",", ":"),
                         ).encode()

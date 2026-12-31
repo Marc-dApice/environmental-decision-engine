@@ -76,6 +76,16 @@ async def main(archive: Path) -> None:
             ):
                 source_id = "ede_input.synthetic_temperature"
                 source = "sensor.synthetic_temperature"
+                from homeassistant.helpers import entity_registry as er
+
+                legacy_id = "ha.input_" + "a" * 64
+                legacy_out = "ede_input.synthetic_legacy_temperature"
+                legacy = er.async_get(hass).async_get_or_create(
+                    "sensor",
+                    "sensor",
+                    "synthetic-legacy-fixture",
+                    suggested_object_id="synthetic_legacy_temperature",
+                )
                 doc = {
                     "schema_version": 1,
                     "revision": "synthetic-source",
@@ -87,12 +97,22 @@ async def main(archive: Path) -> None:
                             "source_unit": "C",
                             "data_type": "number",
                             "display_name": "Synthetic temperature",
-                        }
+                        },
+                        {
+                            "identifier": legacy_id,
+                            "entity_id": legacy.entity_id,
+                            "registry_id": legacy.id,
+                            "integration_domain": "sensor",
+                            "source_unit": "C",
+                            "data_type": "number",
+                            "display_name": "Synthetic legacy temperature",
+                        },
                     ],
                 }
                 hass.config_entries.async_update_entry(sender, options={"document": doc})
                 assert await hass.config_entries.async_reload(sender.entry_id)
                 hass.states.async_set(source, "0", {"unit_of_measurement": "C"})
+                hass.states.async_set(legacy.entity_id, "22", {"unit_of_measurement": "C"})
                 owner = await hass.auth.async_create_user(
                     "Synthetic owner", group_ids=[GROUP_ID_ADMIN]
                 )
@@ -379,6 +399,85 @@ async def main(archive: Path) -> None:
                                 "display-only never drives raw mapping; undo retains raw grant",
                                 flush=True,
                             )
+                        old_sender = (await call(sender, "export"))["document"]
+                        old_peer = (await conn(sender))["peers"][0]["shared_input_ids"]
+                        assert old_peer == [source_id]
+                        draft = {
+                            "source_id": legacy_id,
+                            "input_id": legacy_out,
+                            "peer_id": b["identity"],
+                        }
+                        preview = await conn(sender, "alias_preview", **draft)
+                        assert (
+                            preview["new_grants"] == 0 and preview["spec"]["input_id"] == legacy_out
+                        )
+                        try:
+                            await conn(sender, "alias_commit", **draft, confirmation="invalid")
+                        except AssertionError:
+                            pass
+                        else:
+                            raise AssertionError("Unreviewed alias committed")
+                        await conn(
+                            sender, "alias_commit", **draft, confirmation=preview["confirmation"]
+                        )
+                        current = await conn(sender)
+                        assert current["peers"][0]["shared_input_ids"] == old_peer
+                        assert (await call(sender, "export"))["document"] == old_sender
+                        assert any(x["input_id"] == legacy_out for x in current["local_inputs"])
+                        assert all(
+                            x["spec"]["input_id"] != legacy_out
+                            for x in (await conn(receiver))["peers"][0]["incoming"]
+                        )
+                        await conn(
+                            sender,
+                            "share",
+                            peer_id=b["identity"],
+                            share_ids=[source_id, legacy_out],
+                        )
+                        hass.states.async_set(legacy.entity_id, "23", {"unit_of_measurement": "C"})
+                        for _ in range(35):
+                            after = await conn(receiver)
+                            candidates = [
+                                x
+                                for x in after["peers"][0]["incoming"]
+                                if x["spec"]["input_id"] == legacy_out
+                            ]
+                            if candidates:
+                                break
+                            await asyncio.sleep(1)
+                        assert len(candidates) == 1 and not candidates[0]["approved"]
+                        await conn(
+                            receiver,
+                            "accept",
+                            peer_id=a["identity"],
+                            input_id=legacy_out,
+                            revision=candidates[0]["revision"],
+                        )
+                        assert (await call(sender, "export"))["document"] == old_sender
+                        removal = await conn(sender, "alias_disable_preview", input_id=legacy_out)
+                        await conn(
+                            sender,
+                            "alias_disable_commit",
+                            input_id=legacy_out,
+                            confirmation=removal["confirmation"],
+                        )
+                        for _ in range(35):
+                            after = await conn(receiver)
+                            rows = [
+                                x
+                                for x in after["peers"][0]["incoming"]
+                                if x["spec"]["input_id"] == legacy_out
+                            ]
+                            if not rows or not rows[0]["usable"]:
+                                break
+                            await asyncio.sleep(1)
+                        assert not rows or not rows[0]["usable"]
+                        assert (await call(sender, "export"))["document"] == old_sender
+                        print(
+                            "VERIFIED native legacy alias preview/commit, explicit raw grant "
+                            "and independent receipt, disabled withheld; source document unchanged",
+                            flush=True,
+                        )
                         await conn(receiver, "revoke", peer_id=a["identity"])
                         await wait_for(
                             lambda: hass.states.is_state(

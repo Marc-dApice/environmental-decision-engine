@@ -25,6 +25,8 @@ from .core.normalization import SourceReport
 from .core.peer_display import DisplayReading
 from .display_provider_api import provider_registered
 from .display_scope import DisplayScope, collect_display_readings, parse_scope
+from .legacy_export_alias import OPTION as ALIAS_OPTION
+from .legacy_export_alias import ExportAlias, digest, effective_aliases, parse_aliases, peer_allowed
 from .peer_identity import certificate_info, open_store, server_certificate
 from .peer_lan import LANListener, check_peer_address, local_network, pull_mapped_peer, pull_peer
 from .peer_mapped_native import NativeMappedCoordinator
@@ -133,7 +135,7 @@ class Connections:
             raise ContractError("Sandbox mapped pilot is receive-only; select port zero")
         adapters = await async_get_adapters(self.hass)
         network = local_network(address, adapters)
-        self.local = project_local(self.hass, self.runtime.document, self.store.identity)
+        self.local = self._project()
         listener = None
         self.display_scope = DisplayScope()
         self.display_import = {}
@@ -163,6 +165,7 @@ class Connections:
                 network,
                 lambda: self.local,
                 display_readings=self._display_for_peer if self.display_scope.exports else None,
+                peer_readings=self._raw_for_peer,
                 mapped_store=self.mapped.store if self.mapped is not None else None,
                 mapped_offers=(lambda: self.mapped_local) if self.mapped is not None else None,
             )
@@ -174,15 +177,57 @@ class Connections:
             self.hass, self._poll(), "EDE peer snapshots"
         )
 
-    def _display_for_peer(self, peer: UUID) -> tuple[DisplayReading, ...]:
-        registrations = {
-            r["identifier"]: r
-            for r in cast(
-                list[dict[str, Any]], self.runtime.document.to_dict().get("registered_inputs", [])
-            )
+    def _aliases(self) -> tuple[ExportAlias, ...]:
+        try:
+            return parse_aliases(self.runtime.entry.options.get(ALIAS_OPTION))
+        except ContractError:
+            return ()
+
+    def _project(self, aliases: tuple[ExportAlias, ...] | None = None) -> tuple[LocalReading, ...]:
+        assert self.store is not None
+        return project_local(
+            self.hass,
+            self.runtime.document,
+            self.store.identity,
+            self._aliases() if aliases is None else aliases,
+        )
+
+    def _raw_for_peer(self, peer: UUID) -> tuple[LocalReading, ...]:
+        aliases = self._aliases()
+        rows = cast(
+            list[dict[str, Any]], self.runtime.document.to_dict().get("registered_inputs", [])
+        )
+        reserved = {a.input_id for a in aliases}
+        canonical = {r["identifier"] for r in rows if r["identifier"] not in reserved}
+        qualified = {
+            a.input_id for a in effective_aliases(rows, aliases).values() if a.peer == peer
         }
+        return tuple(
+            r
+            for r in self.local
+            if r.reading.spec.input_id in canonical or r.reading.spec.input_id in qualified
+        )
+
+    def _display_registrations(self, peer: UUID) -> dict[str, dict[str, Any]]:
+        rows = cast(
+            list[dict[str, Any]], self.runtime.document.to_dict().get("registered_inputs", [])
+        )
+        aliases = self._aliases()
+        reserved = {a.input_id for a in aliases}
+        registrations = {r["identifier"]: r for r in rows if r["identifier"] not in reserved}
+        for local_id, alias in effective_aliases(rows, aliases).items():
+            if alias.peer == peer:
+                registrations[alias.input_id] = registrations[local_id]
+        return registrations
+
+    def _display_for_peer(self, peer: UUID) -> tuple[DisplayReading, ...]:
         return collect_display_readings(
-            self.hass, peer, self.display_scope, self.local, registrations, datetime.now(UTC)
+            self.hass,
+            peer,
+            self.display_scope,
+            self._raw_for_peer(peer),
+            self._display_registrations(peer),
+            datetime.now(UTC),
         )
 
     async def restore_session(self) -> None:
@@ -237,7 +282,7 @@ class Connections:
         # Revalidate the selected interface if addressing changes.
         if local_network(str(self.network.ip), await async_get_adapters(self.hass)) != self.network:
             raise ContractError("LAN interface changed")
-        self.local = project_local(self.hass, self.runtime.document, self.store.identity)
+        self.local = self._project()
         self.refresh_mapped_local()
         peers = await asyncio.to_thread(self.store.overview)
         current_receiving = {UUID(str(row["peer_id"])) for row in peers if row["receiving"]}
@@ -333,11 +378,7 @@ class Connections:
                     except (ContractError, ValueError):
                         continue
         peers = await asyncio.to_thread(self._status_peers) if self.store else []
-        local = (
-            project_local(self.hass, self.runtime.document, self.store.identity)
-            if self.store
-            else ()
-        )
+        local = self._project() if self.store else ()
         mapped_info = await self.mapped.status() if self.mapped is not None else {}
         if not self._mapped_link_current and "mapped_peers" in mapped_info:
             for peer in cast(list[dict[str, object]], mapped_info["mapped_peers"]):
@@ -355,6 +396,23 @@ class Connections:
             "peers": peers,
             "local_inputs": [row.reading.spec.to_wire() for row in local],
             "error": self.error,
+            "legacy_export_aliases": [a.wire() for a in self._aliases()],
+            "legacy_export_sources": [
+                {
+                    "source_id": row["identifier"],
+                    "name": row.get("display_name", row["identifier"]),
+                    "entity_id": row.get("entity_id"),
+                    "data_type": row.get("data_type"),
+                }
+                for row in cast(
+                    list[dict[str, Any]],
+                    self.runtime.document.to_dict().get("registered_inputs", []),
+                )
+                if row["identifier"].startswith("ha.input_")
+                and row.get("registry_id")
+                and row.get("data_type")
+                and row["identifier"] not in {a.source_id for a in self._aliases()}
+            ],
             "display_provider_scope": self.runtime.entry.options.get(
                 "display_provider_scope", {"version": 1, "exports": [], "imports": {}}
             ),
@@ -400,21 +458,12 @@ class Connections:
         assert self.store is not None
         peers = await asyncio.to_thread(self._status_peers)
         current = {UUID(str(row["peer_id"])): row for row in peers}
-        local = {
-            r.reading.spec.input_id: r.reading.spec
-            for r in project_local(self.hass, self.runtime.document, self.store.identity)
-        }
-        registrations = {
-            r["identifier"]: r
-            for r in cast(
-                list[dict[str, Any]], self.runtime.document.to_dict().get("registered_inputs", [])
-            )
-        }
+        local = {r.reading.spec.input_id: r.reading.spec for r in self._project()}
         registry = er.async_get(self.hass)
         for grant in scope.exports:
             peer = current.get(grant.peer_id)
             spec = local.get(grant.input_id)
-            row = registrations.get(grant.input_id)
+            row = self._display_registrations(grant.peer_id).get(grant.input_id)
             native = registry.async_get(grant.registry_id)
             if (
                 self.listener is None
@@ -456,6 +505,67 @@ class Connections:
         ).hexdigest()
         return scope, token
 
+    async def _review_alias(
+        self, data: dict[str, Any], *, disable: bool
+    ) -> tuple[tuple[ExportAlias, ...], str, dict[str, object] | None]:
+        assert self.store is not None
+        if self.listener is None:
+            raise ContractError("Use the existing exporting connection")
+        previous = parse_aliases(self.runtime.entry.options.get(ALIAS_OPTION))
+        proposed_spec: dict[str, object] | None = None
+        if disable:
+            matches = [a for a in previous if a.input_id == data.get("input_id") and not a.disabled]
+            if len(matches) != 1:
+                raise ContractError("Choose one active export alias")
+            chosen = matches[0]
+            candidate = tuple(
+                ExportAlias(a.source_id, a.input_id, a.peer, a.source_revision, True)
+                if a == chosen
+                else a
+                for a in previous
+            )
+        else:
+            source_id = data.get("source_id")
+            rows = cast(
+                list[dict[str, Any]], self.runtime.document.to_dict().get("registered_inputs", [])
+            )
+            source = [r for r in rows if r.get("identifier") == source_id]
+            if len(source) != 1:
+                raise ContractError("Choose an existing immutable legacy registration")
+            chosen = ExportAlias.parse(
+                {
+                    "source_id": source_id,
+                    "input_id": data.get("input_id"),
+                    "peer_id": data.get("peer_id"),
+                    "source_revision": digest(source[0]),
+                    "disabled": False,
+                }
+            )
+            if any(
+                a.source_id == chosen.source_id or a.input_id == chosen.input_id for a in previous
+            ):
+                raise ContractError("Existing alias identities cannot be replaced or reused")
+            peers = await asyncio.to_thread(self.store.overview)
+            if not any(str(chosen.peer) == p["peer_id"] and p["sharing"] for p in peers):
+                raise ContractError("Choose an existing approved export peer")
+            if any(chosen.input_id in cast(list[str], p["shared_input_ids"]) for p in peers):
+                raise ContractError("An existing share already reserves that export identity")
+            candidate = parse_aliases([a.wire() for a in (*previous, chosen)])
+            projected = {r.reading.spec.input_id: r.reading.spec for r in self._project(candidate)}
+            if chosen.input_id not in projected:
+                raise ContractError("Source is not a unique valid native registration")
+            proposed_spec = projected[chosen.input_id].to_wire()
+        wire = [a.wire() for a in candidate]
+        confirmation = digest(
+            {
+                "document_revision": self.runtime.document.revision,
+                "previous": [a.wire() for a in previous],
+                "candidate": wire,
+                "spec": proposed_spec,
+            }
+        )
+        return candidate, confirmation, proposed_spec
+
     async def command(self, action: str, data: dict[str, Any]) -> object:
         async with self.lock:
             if action == "status":
@@ -471,6 +581,27 @@ class Connections:
                 return await self.status()
             if self.store is None or self.network is None:
                 raise ContractError("Activate a LAN interface first")
+            if action in {
+                "alias_preview",
+                "alias_commit",
+                "alias_disable_preview",
+                "alias_disable_commit",
+            }:
+                candidate, token, spec = await self._review_alias(data, disable="disable" in action)
+                if action.endswith("preview"):
+                    return {
+                        "confirmation": token,
+                        "aliases": [a.wire() for a in candidate],
+                        "new_grants": 0,
+                        "spec": spec,
+                    }
+                if data.get("confirmation") != token:
+                    raise ContractError("Preview this exact export alias again before saving")
+                options = dict(self.runtime.entry.options)
+                options[ALIAS_OPTION] = [a.wire() for a in candidate]
+                self.hass.config_entries.async_update_entry(self.runtime.entry, options=options)
+                self.local = self._project()
+                return await self.status()
             if action in {"display_scope_preview", "display_scope_commit"}:
                 raw = data["scope"]
                 scope, token = await self._review_display_scope(raw)
@@ -523,11 +654,10 @@ class Connections:
                 ):
                     raise ContractError("Share selection must be a list of input identifiers")
                 choices = frozenset(data["share_ids"])
-                permitted = {
-                    row.reading.spec.input_id
-                    for row in project_local(self.hass, self.runtime.document, self.store.identity)
-                }
-                if not choices <= permitted:
+                permitted = {row.reading.spec.input_id for row in self._project()}
+                if not choices <= permitted or any(
+                    not peer_allowed(item, peer, self._aliases()) for item in choices
+                ):
                     raise ContractError("Select only eligible registered local inputs")
                 if action == "pair_export":
                     address = check_peer_address(self.network, str(data["peer_address"]))

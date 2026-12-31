@@ -201,6 +201,7 @@ class LANListener:
         readings: Callable[[], tuple[LocalReading, ...]],
         *,
         display_readings: Callable[[UUID], tuple[DisplayReading, ...]] | None = None,
+        peer_readings: Callable[[UUID], tuple[LocalReading, ...]] | None = None,
         mapped_store: MappedPeerStore | None = None,
         mapped_offers: Callable[[], tuple[LocalMappedOffer, ...]] | None = None,
     ) -> None:
@@ -214,6 +215,7 @@ class LANListener:
         self.store = store
         self.network = network
         self.readings = readings
+        self.peer_readings = peer_readings
         self.display_readings = display_readings
         self.runner: web.AppRunner | None = None
         self.lock = asyncio.Lock()
@@ -272,6 +274,13 @@ class LANListener:
             # Snapshot candidates are a previously assembled immutable local projection.
             # Do not call the HA state machine from the executor thread.
             candidates = self.readings
+            if self.peer_readings is not None:
+                selected = self.peer_readings(peer)
+
+                def selected_candidates() -> tuple[LocalReading, ...]:
+                    return selected
+
+                candidates = selected_candidates
             display_requested = request.path == SNAPSHOT_PATH and request.headers.getall(
                 HEADER, []
             ) == [VERSION]
