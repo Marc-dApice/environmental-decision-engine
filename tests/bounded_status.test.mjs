@@ -63,3 +63,19 @@ test("Connections recovery is independent of pending current status and history"
   assert.ok(button(instance,"Enable LAN connections"));
   assert.deepEqual(calls.map(x=>x.connection_action),[undefined,undefined,undefined,undefined]);
 });
+
+test("Pending observation snapshot is explicitly labelled and connection view stays separate", async () => {
+  const instance = panel();
+  instance.panel = {config: {entry_id: "synthetic"}};
+  instance.hass = {callWS: msg => {
+    if (msg.operation === "connections") return Promise.resolve({identity:"synthetic-peer",active:false,addresses:["192.0.2.1"]});
+    if (msg.operation === "export") return Promise.resolve({document:{revision:"r",logical_inputs:[],source_mappings:[]}});
+    return Promise.resolve({observation_pending:true,sources:[],inputs:[],revision:"r",through:"2026-01-01T00:00:00Z"});
+  }};
+  await tick();
+  assert.match(instance.shadowRoot.textContent, /Observation backlog: showing the last completed snapshot/);
+  button(instance,"EDE Connections").events.click();
+  await tick();
+  assert.doesNotMatch(instance.shadowRoot.textContent, /Observation backlog:/);
+  assert.ok(button(instance,"Enable LAN connections"));
+});

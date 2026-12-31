@@ -516,8 +516,10 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
                         logical_inputs=("custom.canopy",),
                     )
                     row = controller.reading("custom.canopy")
-                    assert row.value == float(values[-1])
-                    assert row.received_at == hass.states.get(PRIMARY).last_reported
+                    # Backup remains 20; conflicting primary readings must be withheld.
+                    assert row.value is None and row.quality == "conflict"
+                    latest = hass.states.get(PRIMARY)
+                    assert latest is not None and row.received_at == latest.last_reported
                     assert row.valid_until is not None
                     assert row.eligible_at(row.valid_until) is None
                     print(
@@ -530,6 +532,13 @@ async def accept(hass: HomeAssistant, config: Path, port: int, browser: bool) ->
                         and float(state.state) == 20,
                         "restore fixture source",
                     )
+                    restored = await async_read_snapshot(
+                        hass,
+                        entry_id=entry.entry_id,
+                        expected_revision=preview["revision"],
+                        logical_inputs=("custom.canopy",),
+                    )
+                    assert restored.reading("custom.canopy").eligible_at(restored.captured_at) == 20
                 for rev, inputs in (
                     ("wrong", ("custom.canopy",)),
                     (preview["revision"], ("custom.unknown",)),
